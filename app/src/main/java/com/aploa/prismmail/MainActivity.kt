@@ -100,17 +100,30 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
 class MainActivity : ComponentActivity() {
-    private var notificationTarget by mutableStateOf<Pair<Long, Long>?>(null)
+    private var notificationTarget by mutableStateOf<PushRoute?>(null)
     private var notificationSequence = 0L
-    private fun takeNotification(intent: android.content.Intent?) {
-        intent?.getStringExtra("mail_id")?.toLongOrNull()?.let {
-            notificationTarget = it to ++notificationSequence
+    private fun takeNotification(intent: android.content.Intent?, lifecycle: String) {
+        val push = PushIntent.read(intent, Prefs(applicationContext))
+        if (push == null) {
+            PushTrace.record(this, "activity $lifecycle no_recognizable_push")
+            return
+        }
+        notificationTarget = PushRoute(push.result.id, push.result.status, ++notificationSequence, push.account)
+        PushTrace.record(this, "activity $lifecycle source=${push.source} id=${push.result.status} tap=$notificationSequence")
+    }
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putLong("push_sequence", notificationSequence)
+        notificationTarget?.let { route ->
+            outState.putString("push_status", route.status.name)
+            outState.putLong("push_id", route.id ?: 0L)
+            outState.putString("push_account", route.account)
         }
     }
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        takeNotification(intent)
+        takeNotification(intent, "onNewIntent")
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -120,7 +133,18 @@ class MainActivity : ComponentActivity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
         }
-        takeNotification(intent)
+        if (savedInstanceState != null) {
+            notificationSequence = savedInstanceState.getLong("push_sequence")
+            savedInstanceState.getString("push_status")?.let { status ->
+                val parsed = runCatching { MailIdStatus.valueOf(status) }.getOrNull()
+                if (parsed != null) notificationTarget = PushRoute(
+                    savedInstanceState.getLong("push_id").takeIf { it > 0L },
+                    parsed, notificationSequence, savedInstanceState.getString("push_account"))
+                if (parsed != null) PushTrace.record(this, "activity restored id=$parsed")
+            }
+        } else if ((intent.flags and android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
+            takeNotification(intent, "onCreate")
+        }
         setContent {
             val prefs = remember { Prefs(applicationContext) }
             var settings by remember { mutableStateOf(AppSettings.load(prefs)) }
@@ -140,7 +164,9 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = LocalDecodeColors.current.canvas) {
                     App(
                         notificationTarget = notificationTarget,
-                        onNotificationConsumed = { notificationTarget = null },
+                        onNotificationConsumed = { sequence ->
+                            if (notificationTarget?.sequence == sequence) notificationTarget = null
+                        },
                         prefs = prefs,
                         settings = settings,
                         onSettingsChange = { updated ->
@@ -217,8 +243,8 @@ private fun formatFullDate(raw: String): String {
 
 @Composable
 private fun App(
-    notificationTarget: Pair<Long, Long>?,
-    onNotificationConsumed: () -> Unit,
+    notificationTarget: PushRoute?,
+    onNotificationConsumed: (Long) -> Unit,
     prefs: Prefs,
     settings: AppSettings,
     onSettingsChange: (AppSettings) -> Unit,
@@ -267,8 +293,14 @@ private fun App(
         if (!loggedIn) {
             LoginScreen(prefs, api) { loggedIn = true }
         } else {
-            MailScreen(prefs, api, notificationTarget, onNotificationConsumed, settings, onSettingsChange,
+            val route = notificationTarget?.let {
+                if (it.account != null && it.account != PushIntent.account(prefs)) {
+                    it.copy(id = null, status = MailIdStatus.ACCOUNT_CHANGED)
+                } else it
+            }
+            MailScreen(prefs, api, route, onNotificationConsumed, settings, onSettingsChange,
                 onAuthExpired = ::expireSession) {
+                notificationTarget?.let { onNotificationConsumed(it.sequence) }
                 scope.launch(start = CoroutineStart.UNDISPATCHED) { api.logout() }
                 loggedIn = false
             }
@@ -468,8 +500,8 @@ private fun decodeFieldColors(): TextFieldColors {
 private fun MailScreen(
     prefs: Prefs,
     api: Api,
-    notificationTarget: Pair<Long, Long>?,
-    onNotificationConsumed: () -> Unit,
+    notificationTarget: PushRoute?,
+    onNotificationConsumed: (Long) -> Unit,
     settings: AppSettings,
     onSettingsChange: (AppSettings) -> Unit,
     onAuthExpired: () -> Unit,
@@ -492,7 +524,8 @@ private fun MailScreen(
     var localRevision by remember { mutableStateOf(0L) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var detailId by remember { mutableStateOf<Long?>(null) }
+    var detailId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var activePushSequence by rememberSaveable { mutableStateOf<Long?>(null) }
     var composing by remember { mutableStateOf(false) }
     var composeDraft by remember { mutableStateOf<ComposeDraft?>(null) }
     val listState = rememberLazyListState()
@@ -514,12 +547,62 @@ private fun MailScreen(
     var preSearch by remember { mutableStateOf<SearchAnchor?>(null) }
     var restoreScroll by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
-    LaunchedEffect(notificationTarget, composing, showSettings) {
-        if (!composing && !showSettings) notificationTarget?.let {
-            drawer.close()
-            detailId = it.first
-            onNotificationConsumed()
+    val pushContext = LocalContext.current
+    fun openPush(route: PushRoute) {
+        val id = route.id ?: return
+        // Commit the route before any suspension from startup/drawer/list loading.
+        showSettings = false
+        composing = false
+        composeDraft = null
+        showExit = false
+        menuOpen = false
+        bulkRequest = null
+        bulkPreview = null
+        pendingPermanentDelete = null
+        openSwipeId = null
+        folder = "inbox"
+        filter = Filter()
+        search = ""
+        appliedSearch = ""
+        preSearch = null
+        restoreScroll = null
+        searchExpanded = false
+        keyboard?.hide()
+        detailId = id
+        activePushSequence = route.sequence
+        PushTrace.record(pushContext, "compose route_opened tap=${route.sequence}")
+        if (drawer.isOpen) scope.launch { drawer.close() }
+    }
+    fun leaveDetail() {
+        activePushSequence?.let(onNotificationConsumed)
+        activePushSequence = null
+        detailId = null
+    }
+    LaunchedEffect(notificationTarget?.sequence, composing) {
+        val route = notificationTarget ?: return@LaunchedEffect
+        if (route.status == MailIdStatus.VALID && !composing && activePushSequence != route.sequence) {
+            openPush(route)
         }
+    }
+    val pendingPush = notificationTarget?.takeIf { it.sequence != activePushSequence }
+    if (pendingPush != null && pendingPush.status != MailIdStatus.VALID) {
+        LaunchedEffect(pendingPush.sequence) {
+            PushTrace.record(pushContext, "compose route_rejected id=${pendingPush.status}")
+        }
+        val explanation = when (pendingPush.status) {
+            MailIdStatus.ACCOUNT_CHANGED -> "此通知对应其他账号，请切换到原账号后从收件箱查找。"
+            MailIdStatus.INVALID -> "通知的邮件 ID 无效，无法定位对应邮件。"
+            else -> "通知没有携带邮件 ID，无法定位对应邮件。"
+        }
+        AlertDialog(onDismissRequest = { onNotificationConsumed(pendingPush.sequence) },
+            title = { Text("无法打开通知邮件") }, text = { Text(explanation) },
+            confirmButton = { TextButton(onClick = { onNotificationConsumed(pendingPush.sequence) }) { Text("知道了") } })
+    } else if (pendingPush != null && composing) {
+        AlertDialog(onDismissRequest = { onNotificationConsumed(pendingPush.sequence) },
+            title = { Text("打开通知邮件？") },
+            text = { Text("当前写信内容尚未保存。打开通知将退出写信。") },
+            confirmButton = { TextButton(onClick = { openPush(pendingPush) }) { Text("打开邮件") } },
+            dismissButton = { TextButton(onClick = { onNotificationConsumed(pendingPush.sequence) }) { Text("继续写信") } })
     }
 
     fun openSearch() {
@@ -801,15 +884,16 @@ private fun MailScreen(
         return
     }
     if (detailId != null) {
-        BackHandler { detailId = null; scope.launch { load(true); refreshDomains() } }
+        BackHandler { leaveDetail(); scope.launch { load(true); refreshDomains() } }
         val id = detailId!!
         key(id) {
             DetailScreen(api, id, mails.firstOrNull { it.id == id }, onAuthExpired,
+                pushSequence = activePushSequence,
                 onCompose = { draft -> composeDraft = draft; composing = true },
                 onUpdate = { updated -> updateLocal(updated.id) { updated } },
-                onDelete = { deleted -> removeLocal(deleted.id); detailId = null
+                onDelete = { deleted -> removeLocal(deleted.id); leaveDetail()
                     scope.launch { load(true); refreshDomains() } },
-                onBack = { detailId = null; scope.launch { load(true); refreshDomains() } })
+                onBack = { leaveDetail(); scope.launch { load(true); refreshDomains() } })
         }
         return
     }
@@ -1629,6 +1713,7 @@ private fun MailRow(m: MailItem, onClick: () -> Unit) {
 @Composable
 private fun DetailScreen(
     api: Api, id: Long, summary: MailItem?, onAuthExpired: () -> Unit,
+    pushSequence: Long?,
     onCompose: (ComposeDraft) -> Unit, onUpdate: (MailItem) -> Unit,
     onDelete: (MailItem) -> Unit, onBack: () -> Unit,
 ) {
@@ -1641,22 +1726,35 @@ private fun DetailScreen(
     var actionError by remember(id) { mutableStateOf("") }
     var confirmDelete by remember(id) { mutableStateOf(false) }
     var detailMenu by remember(id) { mutableStateOf(false) }
-    LaunchedEffect(id, retry) {
+    var unavailable by remember(id) { mutableStateOf(false) }
+    val traceContext = LocalContext.current
+    fun trace(stage: String) { pushSequence?.let { PushTrace.record(traceContext, "detail $stage tap=$it") } }
+    LaunchedEffect(id, retry, pushSequence) {
         error = ""
+        unavailable = false
         if (detail == null) detail = api.cachedDetail(id)
+        trace(if (detail == null) "cache_miss" else "cache_hit")
         try {
+            trace("request_by_id")
             val fresh = api.mailDetail(id)
             detail = fresh
             onUpdate(fresh.item)
+            trace("response_ok")
+            if (pushSequence != null && fresh.item.folder == "trash") error = "此邮件已移入已删除文件夹"
         }
         catch (e: CancellationException) { throw e }
         catch (e: ApiException) {
+            trace("http_status_${e.code}")
             if (e.code == 401 || e.code == 403) onAuthExpired()
-            else error = "正文加载失败"
+            else if (e.code == 404 || e.code == 410) {
+                unavailable = true
+                detail = null
+                error = "邮件不存在、已删除或当前账号无权查看"
+            } else error = "正文加载失败（HTTP ${e.code}）"
         }
-        catch (_: Exception) { error = "离线或同步失败" }
+        catch (_: Exception) { trace("network_or_parse_error"); error = "离线或同步失败" }
     }
-    val actionItem = detail?.item ?: summary
+    val actionItem = if (unavailable) null else detail?.item ?: summary
     if (confirmDelete && actionItem != null) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -1749,7 +1847,7 @@ private fun DetailScreen(
             // The header and both body formats share the same vertical scroll surface.
             Column(Modifier.widthIn(max = 760.dp).fillMaxWidth().fillMaxHeight()
                 .verticalScroll(readerScroll)) {
-                val item = detail?.item ?: summary
+                val item = if (unavailable) null else detail?.item ?: summary
                 if (item != null) {
                     val (name, addr) = parseSender(item.sender)
                     val tone = d.toneOf(domainTone(item.recipientDomain.ifEmpty { item.sender }))
@@ -2069,13 +2167,14 @@ private fun SettingsScreen(
                             "最近应用接收" to if (prefs.lastPushReceivedAt > 0L) formatFullDate(Instant.ofEpochMilli(prefs.lastPushReceivedAt).toString()) else "未知",
                             "最近同步成功" to if (prefs.lastListSyncAt > 0L) formatFullDate(Instant.ofEpochMilli(prefs.lastListSyncAt).toString()) else "未知",
                             "最近同步结果" to prefs.lastListSyncStatus,
+                            "通知点击链路（脱敏，最近 20 项）" to PushTrace.recent(ctx).ifBlank { "暂无记录" },
                         )
                     }
                     values.forEach { (label, value) ->
                         Text(label, color = d.textSecondary)
                         Text(value, color = d.textPrimary, modifier = Modifier.padding(bottom = 16.dp))
                     }
-                    Text("后台系统通知可能不经过应用回调；未知不代表未送达。", color = d.textMuted)
+                    Text("后台系统通知可能不经过应用回调。若系统仅显示通知而未携带 mail_id，无法定位邮件；不记录邮件 ID、内容或 token。", color = d.textMuted)
                     TextButton(onClick = { refresh++ }) { Text("刷新诊断") }
                 } else {
                     Box(Modifier.fillMaxWidth().height(110.dp).clickable { preview = !preview },

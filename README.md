@@ -21,7 +21,7 @@ Kotlin + Jetpack Compose 原生客户端（包名 `com.aploa.prismmail`，应用
 - 左滑操作：邮件行左滑露出已读/星标/删除（`PATCH/DELETE /api/mails/{id}`，乐观更新、失败回滚；开合带 spring 弹性回弹，打开态 1.5dp 强调色描边）；删除带 Snackbar 撤销（PATCH folder 回原文件夹）；已删除文件夹里左滑删除是彻底删除、先弹确认。
 - 列表根页面按返回弹退出确认（防误触）；搜索展开时返回先收起搜索；抽屉/详情/写信/设置返回行为不变。
 - FCM 推送：`PrismFcmService`（FirebaseMessagingService）接收并弹通知（点击打开 App，带 mail_id 直达详情）；登录后及 token 刷新时向 `POST /api/devices/register {token, platform:"android"}` 上报。
-  - 注意：当前后端（prism-mail-audit）**尚无** `/api/devices/register` 接口，上报会 404 并被容错忽略；后端需新增该接口并用 FCM HTTP v1 发送，推送才真正通。
+  - 推送需部署端支持设备注册及 FCM 发送；线上发送载荷待核验。通知直达必须携带有效的 `data.mail_id`。详见 [P0 通知路由与真实 FCM 验收](docs/notification-routing.md)。
 
 ## 主题与设置（0.3.1，立即生效并持久化）
 从顶栏 ⚙ 图标或抽屉底部「⚙ 设置」打开设置页：

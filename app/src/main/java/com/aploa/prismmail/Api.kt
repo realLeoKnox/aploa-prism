@@ -117,6 +117,11 @@ class Prefs(context: Context) {
             editor.putString(k, encrypted).putLong("time:$k", System.currentTimeMillis()).apply()
         }
     }
+    internal fun invalidateCache(key: String, generation: String) = synchronized(cacheLock) {
+        if (generation != sessionGeneration) return@synchronized
+        val k = cacheKey(key)
+        cache.edit().remove(k).remove("time:$k").apply()
+    }
     /** Missing flag on installs upgraded from older versions must not replay onboarding. */
     private val upgradedInstall: Boolean = runCatching {
         @Suppress("DEPRECATION")
@@ -402,6 +407,7 @@ class Api(private val prefs: Prefs) {
     suspend fun mailDetail(id: Long): MailDetail {
         val generation = prefs.sessionGeneration
         val (code, body) = exec(request("/api/mails/$id").get().build())
+        if (code == 404 || code == 410) withContext(Dispatchers.IO) { prefs.invalidateCache("detail:$id", generation) }
         val o = ensureOk(code, body)
         val parsed = parseDetail(o)
         check(parsed.item.id == id) { "邮件标识不匹配" }

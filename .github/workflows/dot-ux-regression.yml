@@ -1,7 +1,7 @@
 name: Dot Android regression (private branch)
 on:
   push:
-    branches: ['dot/android-ux-p0-p1', 'dot/android-ux-p2', 'dot/android-ux-feedback', 'dot/android-ux-feedback-verification']
+    branches: ['dot/android-ux-p0-p1', 'dot/android-ux-p2', 'dot/android-ux-feedback', 'dot/android-ux-feedback-verification', 'dot/p0-notification-route']
   workflow_dispatch:
 permissions:
   contents: read
@@ -111,6 +111,7 @@ jobs:
             case "$clazz" in
               ReaderLayoutRegressionTest) marker="LAYOUT_REGRESSION_PASSED" ;;
               StartupDetailRegressionTest) marker="STARTUP_DETAIL_REGRESSION_PASSED" ;;
+              NotificationRouteRegressionTest) marker="NOTIFICATION_ROUTE_REGRESSION_PASSED" ;;
               CacheRegressionTest) marker="finished: encryptedCacheIsScopedAndCleared" ;;
               *) marker="UNRECOGNIZED_TEST"; status=1 ;;
             esac
@@ -125,6 +126,7 @@ jobs:
           run_case wide-large-font "800x480" "1.3" ReaderLayoutRegressionTest
           # Preserve the earlier full ten-detail coverage and cache test, separately.
           run_case list-and-detail "320x640" "1.0" StartupDetailRegressionTest
+          run_case notification-route "320x640" "1.0" NotificationRouteRegressionTest
           run_case encrypted-cache "320x640" "1.0" CacheRegressionTest
           exit "$status"
       - uses: actions/upload-artifact@v4

@@ -80,6 +80,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -132,9 +134,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
-private const val SPLASH_HOLD_MS = 480L
-private const val SPLASH_FADE_MS = 180
 
 private data class Filter(val domain: String? = null, val address: String? = null, val label: String = "全部邮件")
 private val FOLDERS = listOf(
@@ -205,27 +204,20 @@ private fun App(
     val context = LocalContext.current
     val api = remember { Api(prefs) }
     var onboardingDone by rememberSaveable { mutableStateOf(prefs.onboardingDone) }
-    // 冷启动开屏：只在已经完成引导的日常启动时展示一次（不拖慢首次引导）。
-    var splashVisible by rememberSaveable { mutableStateOf(prefs.onboardingDone) }
-    var splashMounted by rememberSaveable { mutableStateOf(prefs.onboardingDone) }
     var loggedIn by remember { mutableStateOf(prefs.sessionCookie.isNotEmpty()) }
-    var checking by remember { mutableStateOf(loggedIn) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(Unit) {
+    fun expireSession() {
+        prefs.clearSession()
+        loggedIn = false
+    }
+    // Render cached mail immediately; session check and FCM run independently.
+    LaunchedEffect(loggedIn) {
         if (loggedIn) {
             try { api.me(); PrismFcmService.fetchAndRegister(context) }
-            catch (e: ApiException) { if (e.code == 401 || e.code == 403) { prefs.clearSession(); loggedIn = false } }
-            catch (_: Exception) { /* offline: keep session, list will show error */ }
-            checking = false
-        }
-    }
-    LaunchedEffect(splashMounted) {
-        if (splashMounted) {
-            delay(SPLASH_HOLD_MS)
-            splashVisible = false
-            delay(SPLASH_FADE_MS + 30L)
-            splashMounted = false
+            catch (e: CancellationException) { throw e }
+            catch (e: ApiException) { if (e.code == 401 || e.code == 403) expireSession() }
+            catch (_: Exception) { /* offline: retain session and cached content */ }
         }
     }
 
@@ -237,25 +229,13 @@ private fun App(
         return
     }
 
-    val d = LocalDecodeColors.current
-    Box(Modifier.fillMaxSize()) {
-        when {
-            checking -> Box(Modifier.fillMaxSize().systemBarsPadding(), Alignment.Center) {
-                CircularProgressIndicator(color = d.accent, trackColor = d.accentSoft)
-            }
-            !loggedIn -> LoginScreen(prefs, api) {
-                loggedIn = true; PrismFcmService.fetchAndRegister(context)
-            }
-            else -> MailScreen(prefs, api, initialMailId, settings, onSettingsChange) {
-                scope.launch { api.logout(); loggedIn = false }
-            }
-        }
-        if (splashMounted) {
-            AnimatedVisibility(
-                visible = splashVisible,
-                enter = fadeIn(tween(0)),
-                exit = fadeOut(tween(SPLASH_FADE_MS)),
-            ) { SplashScreen() }
+    if (!loggedIn) {
+        LoginScreen(prefs, api) { loggedIn = true }
+    } else {
+        MailScreen(prefs, api, initialMailId, settings, onSettingsChange,
+            onAuthExpired = ::expireSession) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { api.logout() }
+            loggedIn = false
         }
     }
 }
@@ -303,36 +283,6 @@ private fun OnboardingScreen(onStart: () -> Unit) {
             modifier = Modifier.fillMaxWidth().height(52.dp),
         ) { Text("开始使用", fontWeight = FontWeight.SemiBold, fontSize = 16.sp) }
         Spacer(Modifier.height(26.dp))
-    }
-}
-
-/** 日常冷启动开屏（约 480ms + 180ms 淡出）：Decode 风格解码落定 / 经典风格淡入。 */
-@Composable
-private fun SplashScreen() {
-    val d = LocalDecodeColors.current
-    Box(
-        Modifier.fillMaxSize().background(d.canvas)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        awaitPointerEvent().changes.forEach { it.consume() }
-                    }
-                }
-            },
-        Alignment.Center,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)).background(d.accent))
-            Spacer(Modifier.width(10.dp))
-            DecodeText(
-                text = "AploaMail",
-                style = MaterialTheme.typography.headlineLarge.copy(
-                    fontWeight = FontWeight(650), letterSpacing = (-1.2).sp),
-                color = d.textPrimary,
-                decodeBg = d.canvas,
-                durationMs = 420,
-            )
-        }
     }
 }
 
@@ -446,6 +396,7 @@ private fun MailScreen(
     initialMailId: Long?,
     settings: AppSettings,
     onSettingsChange: (AppSettings) -> Unit,
+    onAuthExpired: () -> Unit,
     onLogout: () -> Unit,
 ) {
     val d = LocalDecodeColors.current
@@ -458,7 +409,11 @@ private fun MailScreen(
     var domains by remember { mutableStateOf<List<DomainNode>>(emptyList()) }
     var mails by remember { mutableStateOf<List<MailItem>>(emptyList()) }
     var total by remember { mutableStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
+    var lastSync by remember { mutableStateOf(0L) }
+    var loadedScope by remember { mutableStateOf<BulkScope?>(null) }
+    var loadGeneration by remember { mutableStateOf(0L) }
+    var localRevision by remember { mutableStateOf(0L) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var detailId by remember { mutableStateOf(initialMailId) }
@@ -495,20 +450,52 @@ private fun MailScreen(
     }
 
     suspend fun load(reset: Boolean) {
-        if (loading) return
-        loading = true; if (reset) refreshing = true
+        val query = BulkScope(folder, appliedSearch, filter.domain, filter.address)
+        val changing = loadedScope != query
+        if (!reset && (loading || changing)) return
+        val generation = ++loadGeneration
+        val revision = localRevision
+        if (changing) {
+            mails = emptyList(); total = 0; lastSync = 0L; error = ""
+            loadedScope = query
+        }
+        loading = true; refreshing = reset && mails.isNotEmpty()
         try {
+            if (reset && mails.isEmpty()) {
+                val cached = api.cachedMails(query.folder, query.search, query.recipientDomain, query.recipientAddress)
+                if (generation != loadGeneration || query != BulkScope(folder, appliedSearch, filter.domain, filter.address)) return
+                if (cached != null) {
+                    mails = cached.items; total = cached.total; lastSync = cached.time
+                    // Background sync is shown in the status strip, not a second spinner.
+                    refreshing = false
+                }
+            }
             val offset = if (reset) 0 else mails.size
-            val (t, items) = api.mails(folder, PAGE, offset, appliedSearch,
-                filter.domain, filter.address, null)
-            total = t
-            mails = if (reset) items else mails + items.filter { n -> mails.none { it.id == n.id } }
+            val (t, items) = api.mails(query.folder, PAGE, offset, query.search,
+                query.recipientDomain, query.recipientAddress, null)
+            if (generation != loadGeneration || query != BulkScope(folder, appliedSearch, filter.domain, filter.address)) return
+            if (revision == localRevision) {
+                total = t
+                mails = if (reset) items else (mails + items).distinctBy { it.id }
+            }
+            lastSync = System.currentTimeMillis()
             error = ""
-        } catch (e: Exception) { error = e.message ?: "加载失败" }
-        loading = false; refreshing = false
+        } catch (e: CancellationException) { throw e }
+        catch (e: ApiException) {
+            if (generation == loadGeneration) {
+                if (e.code == 401 || e.code == 403) onAuthExpired()
+                else error = e.message ?: "加载失败"
+            }
+        } catch (e: Exception) {
+            if (generation == loadGeneration) error = "同步失败，保留已有邮件"
+        } finally {
+            if (generation == loadGeneration) { loading = false; refreshing = false }
+        }
     }
     suspend fun refreshDomains() {
-        try { domains = api.recipientDomains() } catch (_: Exception) {}
+        try { domains = api.recipientDomains() }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { }
     }
     suspend fun snack(msg: String) {
         snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
@@ -549,12 +536,15 @@ private fun MailScreen(
 
     // ---------- 左滑单封操作（乐观更新，失败回滚） ----------
     fun updateLocal(id: Long, transform: (MailItem) -> MailItem) {
+        localRevision++
         mails = mails.map { if (it.id == id) transform(it) else it }
     }
     fun removeLocal(id: Long) {
+        localRevision++
         if (mails.any { it.id == id }) { mails = mails.filter { it.id != id }; total = maxOf(0, total - 1) }
     }
     fun reinsertLocal(m: MailItem, index: Int) {
+        localRevision++
         if (mails.none { it.id == m.id }) {
             mails = mails.toMutableList().apply { add(index.coerceIn(0, size), m) }
             total += 1
@@ -665,7 +655,12 @@ private fun MailScreen(
     }
     if (detailId != null) {
         BackHandler { detailId = null; scope.launch { load(true) } }
-        DetailScreen(api, detailId!!) { detailId = null; scope.launch { load(true) } }
+        val id = detailId!!
+        key(id) {
+            DetailScreen(api, id, mails.firstOrNull { it.id == id }, onAuthExpired) {
+                detailId = null; scope.launch { load(true) }
+            }
+        }
         return
     }
     if (composing) {
@@ -1027,7 +1022,7 @@ private fun MailScreen(
                 val totalUnread = domains.sumOf { it.unread }
                 val syncLabel = when {
                     refreshing || loading -> "同步中"
-                    error.isNotEmpty() -> "同步失败"
+                    error.isNotEmpty() -> if (lastSync > 0) "上次同步 " + formatListDate(Instant.ofEpochMilli(lastSync).toString()) else "同步失败"
                     else -> "已同步"
                 }
                 val syncColor = when {
@@ -1129,8 +1124,10 @@ private fun MailScreen(
                     }
                 }
                 if (error.isNotEmpty()) {
-                    Text(error, color = d.rose,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                    Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(error, color = d.rose, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { scope.launch { load(true); refreshDomains() } }) { Text("重试") }
+                    }
                 }
                 PullToRefreshBox(
                     isRefreshing = refreshing,
@@ -1140,7 +1137,7 @@ private fun MailScreen(
                     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                         itemsIndexed(mails, key = { _, m -> m.id }) { index, m ->
                             // 入场 stagger 淡入：仅首次出现的前几项错峰，滚回来不重复闪烁。
-                            val entranceAlpha = rememberEntranceAlpha(m.id, index)
+                            val entranceAlpha = { 1f }
                             SwipeMailRow(
                                 m = m,
                                 isOpen = openSwipeId == m.id,
@@ -1174,8 +1171,9 @@ private fun MailScreen(
                                 Alignment.Center,
                             ) {
                                 when {
-                                    loading -> CircularProgressIndicator(
+                                    loading && mails.isEmpty() -> CircularProgressIndicator(
                                         color = d.accent, trackColor = d.accentSoft, strokeWidth = 2.dp)
+                                    loading -> Unit
                                     mails.isEmpty() -> Text("没有邮件，下拉刷新试试",
                                         color = d.textMuted)
                                     mails.size >= total -> Text("共 $total 封，已全部加载",
@@ -1438,12 +1436,21 @@ private fun MailRow(m: MailItem, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DetailScreen(api: Api, id: Long, onBack: () -> Unit) {
+private fun DetailScreen(api: Api, id: Long, summary: MailItem?, onAuthExpired: () -> Unit, onBack: () -> Unit) {
     val d = LocalDecodeColors.current
-    var detail by remember { mutableStateOf<MailDetail?>(null) }
-    var error by remember { mutableStateOf("") }
-    LaunchedEffect(id) {
-        try { detail = api.mailDetail(id) } catch (e: Exception) { error = e.message ?: "加载失败" }
+    var detail by remember(id) { mutableStateOf<MailDetail?>(null) }
+    var error by remember(id) { mutableStateOf("") }
+    var retry by remember(id) { mutableStateOf(0) }
+    LaunchedEffect(id, retry) {
+        error = ""
+        if (detail == null) detail = api.cachedDetail(id)
+        try { detail = api.mailDetail(id) }
+        catch (e: CancellationException) { throw e }
+        catch (e: ApiException) {
+            if (e.code == 401 || e.code == 403) onAuthExpired()
+            else error = "正文加载失败"
+        }
+        catch (_: Exception) { error = "离线或同步失败" }
     }
     Scaffold(
         containerColor = d.reader,
@@ -1464,23 +1471,18 @@ private fun DetailScreen(api: Api, id: Long, onBack: () -> Unit) {
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
-            when {
-                error.isNotEmpty() -> Text(error, color = d.rose,
-                    modifier = Modifier.padding(20.dp))
-                detail == null -> DetailSkeleton(d)
-                else -> {
-                    val mail = detail!!
-                    val (name, addr) = parseSender(mail.item.sender)
-                    val tone = d.toneOf(domainTone(mail.item.recipientDomain.ifEmpty { mail.item.sender }))
+            val initialSummary = remember(id) { summary }
+            val item = initialSummary ?: detail?.item
+            if (item != null) {
+                    val (name, addr) = parseSender(item.sender)
+                    val tone = d.toneOf(domainTone(item.recipientDomain.ifEmpty { item.sender }))
                     Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                        DecodeText(
-                            text = mail.item.subject.ifEmpty { "(无主题)" },
+                        Text(
+                            text = item.subject.ifEmpty { "(无主题)" },
                             modifier = Modifier.fillMaxWidth(),
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight(650)),
                             color = d.textPrimary,
-                            decodeBg = d.reader,
-                            durationMs = 460,
                         )
                         Spacer(Modifier.height(14.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1505,21 +1507,32 @@ private fun DetailScreen(api: Api, id: Long, onBack: () -> Unit) {
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            Text(formatFullDate(mail.item.createdAt),
+                            Text(formatFullDate(item.createdAt),
                                 style = monoTracking(10, FontWeight.Normal, d.textMuted))
                         }
                         Spacer(Modifier.height(8.dp))
-                        Text("收件人：${mail.item.recipientAddress.ifEmpty { mail.item.recipient }}",
+                        Text("收件人：${item.recipientAddress.ifEmpty { item.recipient }}",
                             style = MaterialTheme.typography.bodySmall,
                             color = d.textSecondary)
-                        if (mail.attachments.isNotEmpty()) {
-                            Spacer(Modifier.height(4.dp))
-                            Text("附件：${mail.attachments.joinToString("、")}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = d.textSecondary)
-                        }
                     }
                     HorizontalDivider(thickness = 1.dp, color = d.hairline)
+            }
+            if (error.isNotEmpty()) {
+                Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(error, color = d.rose, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { retry++ }) { Text("重试") }
+                }
+            }
+            val mail = detail
+            if (mail == null) {
+                if (error.isEmpty()) {
+                    if (item == null) DetailSkeleton(d)
+                    else LinearProgressIndicator(Modifier.fillMaxWidth(), color = d.accent)
+                }
+            } else {
+                if (mail.attachments.isNotEmpty()) Text("附件：${mail.attachments.joinToString("、")}",
+                    style = MaterialTheme.typography.bodySmall, color = d.textSecondary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
                     if (mail.bodyHtml.isNotBlank()) {
                         val bgCss = d.reader.toHexRgb()
                         val fgCss = d.textPrimary.toHexRgb()
@@ -1549,7 +1562,10 @@ private fun DetailScreen(api: Api, id: Long, onBack: () -> Unit) {
                                     "background:$bgCss;color:$fgCss;line-height:1.55}" +
                                     "a{color:$linkCss}</style>" +
                                     mail.bodyHtml
-                                wv.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                                if (wv.tag != html) {
+                                    wv.tag = html
+                                    wv.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                                }
                             },
                         )
                     } else {
@@ -1558,7 +1574,6 @@ private fun DetailScreen(api: Api, id: Long, onBack: () -> Unit) {
                             modifier = Modifier.fillMaxSize().navigationBarsPadding()
                                 .padding(20.dp).verticalScroll(rememberScrollState()))
                     }
-                }
             }
         }
     }
@@ -1879,3 +1894,4 @@ private fun SettingsOption(
         )
     }
 }
+

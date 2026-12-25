@@ -12,6 +12,16 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /** Persistent settings: server base URL, username, session cookie, FCM token. */
 class Prefs(context: Context) {
@@ -33,7 +43,66 @@ class Prefs(context: Context) {
     var fcmToken: String
         get() = sp.getString("fcm_token", "") ?: ""
         set(v) = sp.edit().putString("fcm_token", v).apply()
-    fun clearSession() = sp.edit().remove("prism_session").apply()
+    private val cache = context.getSharedPreferences("mail_cache_v1", Context.MODE_PRIVATE)
+    internal fun acceptCookie(generation: String, value: String) = synchronized(cacheLock) {
+        if (generation == sessionGeneration && value.isNotEmpty()) sessionCookie = value
+    }
+    internal val sessionGeneration: String
+        get() = sp.getString("session_generation", "legacy") ?: "legacy"
+    fun clearSession() = synchronized(cacheLock) {
+        sp.edit().remove("prism_session")
+            .putString("session_generation", UUID.randomUUID().toString()).apply()
+        cache.edit().clear().apply()
+    }
+
+    // Scoped encrypted cache. A failed/oversized entry is a cache miss, never a login failure.
+    private fun cacheKey(key: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(listOf(server, username, sessionGeneration, key).joinToString("\u0000").toByteArray())
+        .joinToString("") { "%02x".format(it) }
+    private fun cacheSecret(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getKey("aploa_mail_cache_v1", null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(KeyGenParameterSpec.Builder("aploa_mail_cache_v1",
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+            generateKey()
+        }
+    }
+    internal fun readCache(key: String): JSONObject? = synchronized(cacheLock) {
+        if (sessionCookie.isEmpty()) return@synchronized null
+        runCatching {
+            val k = cacheKey(key)
+            val encrypted = cache.getString(k, null) ?: return@runCatching null
+            val raw = Base64.decode(encrypted, Base64.NO_WRAP)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, cacheSecret(), GCMParameterSpec(128, raw.copyOfRange(0, 12)))
+            cipher.updateAAD(k.toByteArray())
+            JSONObject(String(cipher.doFinal(raw.copyOfRange(12, raw.size)), Charsets.UTF_8))
+        }.getOrNull()
+    }
+    internal fun writeCache(key: String, generation: String, data: JSONObject) = synchronized(cacheLock) {
+        if (sessionCookie.isEmpty() || generation != sessionGeneration) return@synchronized
+        runCatching {
+            val k = cacheKey(key)
+            val bytes = JSONObject().put("time", System.currentTimeMillis()).put("data", data)
+                .toString().toByteArray(Charsets.UTF_8)
+            if (bytes.size > 512 * 1024) return@runCatching
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, cacheSecret())
+            cipher.updateAAD(k.toByteArray())
+            val encrypted = Base64.encodeToString(cipher.iv + cipher.doFinal(bytes), Base64.NO_WRAP)
+            val editor = cache.edit()
+            // Bound disk use; prefer most recently written summaries/details.
+            val entries = cache.all.filterKeys { it.startsWith("time:") && it != "time:$k" }
+            entries.entries.sortedBy { it.value as? Long ?: 0L }
+                .take((entries.size - 19).coerceAtLeast(0)).forEach {
+                    editor.remove(it.key).remove(it.key.removePrefix("time:"))
+                }
+            editor.putString(k, encrypted).putLong("time:$k", System.currentTimeMillis()).apply()
+        }
+    }
     /** 首次启动引导只展示一次（默认 false）。 */
     var onboardingDone: Boolean
         get() = sp.getBoolean("onboarding_done", false)
@@ -51,6 +120,7 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("decode_fx", true)
         set(v) = sp.edit().putBoolean("decode_fx", v).apply()
     companion object {
+        private val cacheLock = Any()
         /** 构建期注入（PRISM_SERVER / -PprismServer / local.properties 的 prismServer），默认空串由用户手填。 */
         val DEFAULT_SERVER: String = BuildConfig.DEFAULT_SERVER
     }
@@ -84,6 +154,8 @@ data class MailItem(
     val isRead: Boolean, val isStarred: Boolean, val hasAttachments: Boolean,
     val createdAt: String,
 )
+
+data class CachedPage(val total: Int, val items: List<MailItem>, val time: Long)
 
 data class MailDetail(
     val item: MailItem, val bodyHtml: String, val bodyText: String,
@@ -151,7 +223,7 @@ class Api(private val prefs: Prefs) {
     }
 
     private fun request(path: String): Request.Builder {
-        val b = Request.Builder().url(base() + path)
+        val b = Request.Builder().url(base() + path).tag(String::class.java, prefs.sessionGeneration)
             .header("X-Requested-With", "prismmail") // CSRF-safe header backend checks
             .header("Accept", "application/json")
         if (prefs.sessionCookie.isNotEmpty()) {
@@ -160,14 +232,15 @@ class Api(private val prefs: Prefs) {
         return b
     }
 
-    private suspend fun exec(req: Request): Pair<Int, String> = withContext(Dispatchers.IO) {
+    private suspend fun exec(req: Request, acceptCookie: Boolean = true): Pair<Int, String> = withContext(Dispatchers.IO) {
+        val generation = req.tag(String::class.java) ?: ""
         client.newCall(req).execute().use { resp ->
             // Capture/refresh session cookie on any response.
             for (h in resp.headers("Set-Cookie")) {
                 val first = h.substringBefore(';').trim()
                 if (first.startsWith("prism_session=")) {
                     val v = first.removePrefix("prism_session=")
-                    if (v.isNotEmpty()) prefs.sessionCookie = v
+                    if (acceptCookie) prefs.acceptCookie(generation, v)
                 }
             }
             resp.code to (resp.body?.string() ?: "")
@@ -185,9 +258,9 @@ class Api(private val prefs: Prefs) {
     }
 
     suspend fun login(server: String, username: String, password: String) {
+        prefs.clearSession()
         prefs.server = server
         prefs.username = username
-        prefs.clearSession()
         val payload = JSONObject()
             .put("username", username).put("password", password).put("remember", true)
         val (code, body) = exec(
@@ -203,9 +276,9 @@ class Api(private val prefs: Prefs) {
     }
 
     suspend fun logout() {
-        try { exec(request("/api/auth/logout").post("{}".toRequestBody(jsonType)).build()) }
-        catch (_: Exception) { /* local logout regardless */ }
+        val req = request("/api/auth/logout").post("{}".toRequestBody(jsonType)).build()
         prefs.clearSession()
+        try { exec(req, acceptCookie = false) } catch (_: Exception) { /* local logout regardless */ }
     }
 
     /** Best-effort FCM token registration. Backend endpoint may not exist yet (404 ignored). */
@@ -237,6 +310,25 @@ class Api(private val prefs: Prefs) {
         }
     }
 
+    private fun pageKey(folder: String, search: String, domain: String?, address: String?) =
+        JSONArray(listOf("page", folder, search.trim(), domain.orEmpty(), address.orEmpty())).toString()
+
+    private fun parsePage(obj: JSONObject): Pair<Int, List<MailItem>> {
+        val items = obj.optJSONArray("items") ?: JSONArray()
+        return obj.optInt("total") to (0 until items.length()).map { parseItem(items.getJSONObject(it)) }
+    }
+    suspend fun cachedMails(folder: String, search: String, domain: String?, address: String?): CachedPage? =
+        withContext(Dispatchers.IO) {
+            prefs.readCache(pageKey(folder, search, domain, address))?.let { cached ->
+                val (total, items) = parsePage(cached.getJSONObject("data"))
+                CachedPage(total, items, cached.optLong("time"))
+            }
+        }
+    suspend fun cachedDetail(id: Long): MailDetail? = withContext(Dispatchers.IO) {
+        prefs.readCache("detail:$id")?.optJSONObject("data")?.let { parseDetail(it) }
+            ?.takeIf { it.item.id == id }
+    }
+
     suspend fun mails(
         folder: String, limit: Int, offset: Int, search: String,
         recipientDomain: String?, recipientAddress: String?, mailboxId: Long?,
@@ -249,16 +341,26 @@ class Api(private val prefs: Prefs) {
         if (!recipientDomain.isNullOrBlank()) url.addQueryParameter("recipient_domain", recipientDomain)
         if (!recipientAddress.isNullOrBlank()) url.addQueryParameter("recipient_address", recipientAddress)
         if (mailboxId != null) url.addQueryParameter("mailbox_id", mailboxId.toString())
+        val generation = prefs.sessionGeneration
         val req = request("/api/mails").url(url.build()).get().build()
         val (code, body) = exec(req)
         val obj = ensureOk(code, body)
-        val items = obj.optJSONArray("items") ?: JSONArray()
-        return obj.optInt("total") to (0 until items.length()).map { parseItem(items.getJSONObject(it)) }
+        if (offset == 0 && mailboxId == null) withContext(Dispatchers.IO) {
+            prefs.writeCache(pageKey(folder, search, recipientDomain, recipientAddress), generation, obj)
+        }
+        return parsePage(obj)
     }
 
     suspend fun mailDetail(id: Long): MailDetail {
+        val generation = prefs.sessionGeneration
         val (code, body) = exec(request("/api/mails/$id").get().build())
         val o = ensureOk(code, body)
+        val parsed = parseDetail(o)
+        check(parsed.item.id == id) { "邮件标识不匹配" }
+        withContext(Dispatchers.IO) { prefs.writeCache("detail:$id", generation, o) }
+        return parsed
+    }
+    private fun parseDetail(o: JSONObject): MailDetail {
         val atts = o.optJSONArray("attachments") ?: JSONArray()
         val names = (0 until atts.length()).map { i ->
             val a = atts.optJSONObject(i)
@@ -395,3 +497,4 @@ class Api(private val prefs: Prefs) {
         createdAt = o.optString("created_at"),
     )
 }
+

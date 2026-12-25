@@ -12,7 +12,6 @@ import androidx.test.uiautomator.Until
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
@@ -22,12 +21,19 @@ import android.view.accessibility.AccessibilityNodeInfo
 @RunWith(AndroidJUnit4::class)
 class ReaderLayoutRegressionTest {
     @Test fun toolbarDrawerAndUnifiedReader() {
-        assumeTrue(Build.FINGERPRINT.contains("generic") || Build.MODEL.contains("sdk_gphone"))
         val inst = InstrumentationRegistry.getInstrumentation()
+        val device = UiDevice.getInstance(inst)
+        // Do not mutate accounts on physical devices. Recognize actual emulator boot flags,
+        // not just the Google API image's model/fingerprint spelling.
+        val kernelQemu = device.executeShellCommand("getprop ro.kernel.qemu").trim()
+        val bootQemu = device.executeShellCommand("getprop ro.boot.qemu").trim()
+        val virtualHardware = Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish"
+        assertTrue("Synthetic regression requires an Android emulator: hardware=${Build.HARDWARE}",
+            kernelQemu == "1" || bootQemu == "1" || virtualHardware)
         val ctx = inst.targetContext
         val prefs = Prefs(ctx)
-        assumeTrue(Prefs.DEFAULT_SERVER.isEmpty() && prefs.sessionCookie.isEmpty())
-        val device = UiDevice.getInstance(inst)
+        assertTrue("Synthetic regression requires empty embedded server and no existing session",
+            Prefs.DEFAULT_SERVER.isEmpty() && prefs.sessionCookie.isEmpty())
         if (Build.VERSION.SDK_INT >= 33) inst.uiAutomation.grantRuntimePermission(
             ctx.packageName, Manifest.permission.POST_NOTIFICATIONS)
         fun launch(id: Long? = null) {
@@ -167,6 +173,7 @@ class ReaderLayoutRegressionTest {
                     assertTrue("HTML WebView has no visible height", web!!.visibleBounds.height() > 30)
                 }
             }
+            android.util.Log.i("AploaLayout", "LAYOUT_REGRESSION_PASSED")
         } finally {
             prefs.clearSession()
             prefs.onboardingDone = false

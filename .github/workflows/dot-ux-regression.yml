@@ -112,6 +112,7 @@ jobs:
               ReaderLayoutRegressionTest) marker="LAYOUT_REGRESSION_PASSED" ;;
               StartupDetailRegressionTest) marker="STARTUP_DETAIL_REGRESSION_PASSED" ;;
               NotificationRouteRegressionTest) marker="NOTIFICATION_ROUTE_REGRESSION_PASSED" ;;
+              AttachmentRegressionTest) marker="ATTACHMENT_REGRESSION_PASSED" ;;
               CacheRegressionTest) marker="finished: encryptedCacheIsScopedAndCleared" ;;
               *) marker="UNRECOGNIZED_TEST"; status=1 ;;
             esac
@@ -127,6 +128,7 @@ jobs:
           # Preserve the earlier full ten-detail coverage and cache test, separately.
           run_case list-and-detail "320x640" "1.0" StartupDetailRegressionTest
           run_case notification-route "320x640" "1.0" NotificationRouteRegressionTest
+          run_case attachment "320x640" "1.0" AttachmentRegressionTest
           run_case encrypted-cache "320x640" "1.0" CacheRegressionTest
           exit "$status"
       - uses: actions/upload-artifact@v4

@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.io.File
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -182,9 +185,9 @@ data class MailItem(
 
 data class CachedPage(val total: Int, val items: List<MailItem>, val time: Long)
 
-data class MailDetail(
+internal data class MailDetail(
     val item: MailItem, val bodyHtml: String, val bodyText: String,
-    val attachments: List<String>,
+    val attachments: List<MailAttachment>,
 )
 
 data class RecipientNode(val address: String, val count: Int, val unread: Int)
@@ -238,11 +241,13 @@ class ApiException(val code: Int, message: String) : Exception(message)
  *  - GET  /api/mailboxes/grouped -> {groups:[{mailboxes:[{id,address}]}]}
  *  - POST /api/devices/register {token, platform}  (not yet in backend; 404 tolerated)
  */
-class Api(private val prefs: Prefs) {
-    private val client = OkHttpClient.Builder()
+class Api(
+    private val prefs: Prefs,
+    private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+        .build(),
+) {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
     private fun base(): String {
@@ -361,7 +366,7 @@ class Api(private val prefs: Prefs) {
                 }
             }.getOrNull()
         }
-    suspend fun cachedDetail(id: Long): MailDetail? = withContext(Dispatchers.IO) {
+    internal suspend fun cachedDetail(id: Long): MailDetail? = withContext(Dispatchers.IO) {
         runCatching {
             prefs.readCache("detail:$id")?.optJSONObject("data")?.let { parseDetail(it) }
                 ?.takeIf { it.item.id == id }
@@ -404,7 +409,7 @@ class Api(private val prefs: Prefs) {
         return parsePage(obj)
     }
 
-    suspend fun mailDetail(id: Long): MailDetail {
+    internal suspend fun mailDetail(id: Long): MailDetail {
         val generation = prefs.sessionGeneration
         val (code, body) = exec(request("/api/mails/$id").get().build())
         if (code == 404 || code == 410) withContext(Dispatchers.IO) { prefs.invalidateCache("detail:$id", generation) }
@@ -415,17 +420,52 @@ class Api(private val prefs: Prefs) {
         return parsed
     }
     private fun parseDetail(o: JSONObject): MailDetail {
-        val atts = o.optJSONArray("attachments") ?: JSONArray()
-        val names = (0 until atts.length()).map { i ->
-            val a = atts.optJSONObject(i)
-            if (a == null) atts.optString(i)
-            else listOf(a.optString("name"), a.optString("size")).filter { it.isNotEmpty() }
-                .joinToString(" · ")
-        }.filter { it.isNotEmpty() }
+        val attachments = parseAttachments(o.optJSONArray("attachments"))
         return MailDetail(
             item = parseItem(o), bodyHtml = o.optString("body_html"),
-            bodyText = o.optString("body_text"), attachments = names,
+            bodyText = o.optString("body_text"), attachments = attachments,
         )
+    }
+
+    /** Stream authenticated binary bytes into a temporary private file; never follow redirects. */
+    internal suspend fun downloadAttachment(id: Long, index: Int, file: File): Unit = withContext(Dispatchers.IO) {
+        require(id > 0 && index >= 0)
+        val generation = prefs.sessionGeneration
+        check(prefs.sessionCookie.isNotEmpty()) { "No active session" }
+        val req = request("${ApiPaths.MAILS}/$id/attachments/$index")
+            .header("Accept", "*/*").get().build()
+        val downloadClient = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        try {
+            downloadClient.newCall(req).execute().use { response ->
+                if (!response.isSuccessful) throw ApiException(response.code, "Attachment HTTP ${response.code}")
+                // A login or error page returned as HTTP 200 must not become a misleading file.
+                check(response.header("Content-Disposition") != null) { "Unexpected attachment response" }
+                val body = response.body ?: error("Missing attachment body")
+                val limit = (file.parentFile?.usableSpace ?: 0L) - 16L * 1024 * 1024
+                check(limit > 0 && (body.contentLength() < 0 || body.contentLength() <= limit)) { "Insufficient storage" }
+                check(generation == prefs.sessionGeneration) { "Session changed" }
+                body.byteStream().use { input ->
+                    file.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var count = 0L
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            check(generation == prefs.sessionGeneration) { "Session changed" }
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            count += n
+                            check(count <= limit) { "Insufficient storage" }
+                            output.write(buffer, 0, n)
+                        }
+                        check(body.contentLength() < 0 || count == body.contentLength()) { "Incomplete attachment" }
+                    }
+                }
+                check(generation == prefs.sessionGeneration) { "Session changed" }
+            }
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
     }
 
     suspend fun mailboxes(): List<Mailbox> {

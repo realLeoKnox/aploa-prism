@@ -1879,7 +1879,9 @@ private fun DetailScreen(
                         Text("收件人：${item.recipientAddress.ifEmpty { item.recipient }}",
                             style = MaterialTheme.typography.bodySmall, color = d.textSecondary)
                         val attachments = detail?.attachments.orEmpty()
-                        if (attachments.isNotEmpty()) Text("附件：${attachments.joinToString("、")}",
+                        if (attachments.isNotEmpty()) AttachmentDownloads(api, id, attachments, onAuthExpired)
+                        else if (item.hasAttachments) Text(
+                            if (detail == null) "附件信息加载中…" else "服务器未返回附件详情",
                             style = MaterialTheme.typography.bodySmall, color = d.textSecondary)
                     }
                     HorizontalDivider(thickness = 1.dp, color = d.hairline)

@@ -99,8 +99,7 @@ class MainActivity : ComponentActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
             != PackageManager.PERMISSION_GRANTED
         ) {
-            registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
-                .launch(Manifest.permission.POST_NOTIFICATIONS)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
         }
         val initialMailId = intent?.getStringExtra("mail_id")?.toLongOrNull()
         setContent {
@@ -1537,47 +1536,47 @@ private fun DetailScreen(api: Api, id: Long, summary: MailItem?, onAuthExpired: 
                 if (mail.attachments.isNotEmpty()) Text("附件：${mail.attachments.joinToString("、")}",
                     style = MaterialTheme.typography.bodySmall, color = d.textSecondary,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-                    if (mail.bodyHtml.isNotBlank()) {
-                        val bgCss = d.reader.toHexRgb()
-                        val fgCss = d.textPrimary.toHexRgb()
-                        val linkCss = d.accentInk.toHexRgb()
-                        AndroidView(
-                            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
-                            factory = { ctx ->
-                                WebView(ctx).apply {
-                                    setBackgroundColor(AndroidColor.TRANSPARENT)
-                                    settings.javaScriptEnabled = false
-                                    settings.allowFileAccess = false
-                                    settings.allowContentAccess = false
-                                    settings.domStorageEnabled = false
-                                    settings.loadWithOverviewMode = true
-                                    settings.useWideViewPort = true
-                                    webViewClient = object : WebViewClient() {
-                                        override fun shouldOverrideUrlLoading(
-                                            view: WebView?, request: WebResourceRequest?,
-                                        ): Boolean = true
-                                    }
+                if (mail.bodyHtml.isNotBlank()) {
+                    val bgCss = d.reader.toHexRgb()
+                    val fgCss = d.textPrimary.toHexRgb()
+                    val linkCss = d.accentInk.toHexRgb()
+                    AndroidView(
+                        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                setBackgroundColor(AndroidColor.TRANSPARENT)
+                                settings.javaScriptEnabled = false
+                                settings.allowFileAccess = false
+                                settings.allowContentAccess = false
+                                settings.domStorageEnabled = false
+                                settings.loadWithOverviewMode = true
+                                settings.useWideViewPort = true
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?, request: WebResourceRequest?,
+                                    ): Boolean = true
                                 }
-                            },
-                            update = { wv ->
-                                val html = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-                                    "<style>html{background:$bgCss}img{max-width:100%;height:auto}" +
-                                    "body{font-family:sans-serif;word-break:break-word;margin:16px;" +
-                                    "background:$bgCss;color:$fgCss;line-height:1.55}" +
-                                    "a{color:$linkCss}</style>" +
-                                    mail.bodyHtml
-                                if (wv.tag != html) {
-                                    wv.tag = html
-                                    wv.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
-                                }
-                            },
-                        )
-                    } else {
-                        Text(mail.bodyText.ifEmpty { "(无正文)" },
-                            color = d.textPrimary,
-                            modifier = Modifier.fillMaxSize().navigationBarsPadding()
-                                .padding(20.dp).verticalScroll(rememberScrollState()))
-                    }
+                            }
+                        },
+                        update = { wv ->
+                            val html = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+                                "<style>html{background:$bgCss}img{max-width:100%;height:auto}" +
+                                "body{font-family:sans-serif;word-break:break-word;margin:16px;" +
+                                "background:$bgCss;color:$fgCss;line-height:1.55}" +
+                                "a{color:$linkCss}</style>" +
+                                mail.bodyHtml
+                            if (wv.tag != html) {
+                                wv.tag = html
+                                wv.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                            }
+                        },
+                    )
+                } else {
+                    Text(mail.bodyText.ifEmpty { "(无正文)" },
+                        color = d.textPrimary,
+                        modifier = Modifier.fillMaxSize().navigationBarsPadding()
+                            .padding(20.dp).verticalScroll(rememberScrollState()))
+                }
             }
         }
     }

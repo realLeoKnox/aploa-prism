@@ -3,7 +3,7 @@ name: Build AploaMail APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, 'dot/android-ux-feedback']
 
 jobs:
   build:
@@ -24,6 +24,25 @@ jobs:
 
       - name: Install Android 34 platform & build-tools
         run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Require private configuration for feedback APK
+        if: github.ref == 'refs/heads/dot/android-ux-feedback'
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          PRISM_SERVER: ${{ secrets.PRISM_SERVER }}
+        run: |
+          python3 - <<'PY'
+          import os, json
+          if not os.environ.get("PRISM_SERVER", "").strip():
+              raise SystemExit("PRISM_SERVER secret missing")
+          try:
+              data = json.loads(os.environ.get("GOOGLE_SERVICES_JSON", ""))
+              assert any(c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+                         == "com.aploa.prismmail" for c in data.get("client", []))
+          except Exception:
+              raise SystemExit("GOOGLE_SERVICES_JSON missing/invalid or package mismatch")
+          print("Required private configuration present (values not logged)")
+          PY
 
       - name: Write optional google-services.json
         env:
@@ -47,9 +66,9 @@ jobs:
         run: |
           if [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x gradlew
-            ./gradlew assembleDebug -PprismServer="${PRISM_SERVER}" --no-daemon
+            ./gradlew assembleDebug --no-daemon
           else
-            gradle assembleDebug -PprismServer="${PRISM_SERVER}" --no-daemon
+            gradle assembleDebug --no-daemon
           fi
 
       - name: Verify APK & SHA256
@@ -58,6 +77,22 @@ jobs:
           ls -lh "$APK"
           sha256sum "$APK"
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$APK" | grep -E "package:|application-label:"
+
+      - name: Verify private configuration was compiled
+        if: github.ref == 'refs/heads/dot/android-ux-feedback'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          candidates = list(Path("app/build/generated/source/buildConfig/debug").rglob("BuildConfig.java"))
+          if not candidates or not any(re.search(r'DEFAULT_SERVER\s*=\s*"[^"]+"', p.read_text()) for p in candidates):
+              raise SystemExit("Default server was not injected")
+          PY
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump resources app/build/outputs/apk/debug/app-debug.apk > "$RUNNER_TEMP/aploa-resources.txt"
+          grep -q 'string/google_app_id' "$RUNNER_TEMP/aploa-resources.txt"
+          grep -q 'string/gcm_defaultSenderId' "$RUNNER_TEMP/aploa-resources.txt"
+          rm -f "$RUNNER_TEMP/aploa-resources.txt"
+          echo "Embedded server and FCM resources verified"
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4

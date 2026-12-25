@@ -78,13 +78,22 @@ class StartupDetailRegressionTest {
             // Use repeated openings of distinct cached messages, with no live mail server.
             // Rows below the fold are scrolled into view rather than assumed visible.
             for (i in 1..10) {
-                val target = By.textContains("Synthetic subject $i")
-                repeat(4) {
-                    if (!device.hasObject(target)) device.swipe(
-                        device.displayWidth / 2, device.displayHeight * 3 / 4,
-                        device.displayWidth / 2, device.displayHeight / 3, 20)
+                val target = By.text("Synthetic subject $i")
+                repeat(12) {
+                    if (!device.hasObject(target)) {
+                        val list = device.findObject(By.scrollable(true))
+                            ?: error("No scrollable list")
+                        val bounds = list.visibleBounds
+                        device.swipe(bounds.centerX(), bounds.bottom - bounds.height() / 6,
+                            bounds.centerX(), bounds.bottom - bounds.height() / 2, 55)
+                        SystemClock.sleep(250)
+                    }
                 }
-                tap("Synthetic subject $i")
+                if (!device.hasObject(target)) {
+                    device.dumpWindowHierarchy(java.io.File(ctx.getExternalFilesDir(null), "list-failure.xml"))
+                }
+                assertTrue("Missing exact cached subject $i", device.hasObject(target))
+                device.findObject(target).click()
                 assertTrue(waitText("Synthetic body $i"))
                 assertTrue(device.hasObject(target))
                 if (i == 1) {
@@ -105,8 +114,13 @@ class StartupDetailRegressionTest {
             device.pressBack()
             assertTrue(waitText("收件箱"))
             val settings = By.descContains("设置")
-            assertTrue(device.wait(Until.hasObject(settings), 12_000))
-            device.findObject(settings).click()
+            if (device.hasObject(settings)) device.findObject(settings).click()
+            else {
+                val overflow = By.descContains("更多操作")
+                assertTrue(device.wait(Until.hasObject(overflow), 12_000))
+                device.findObject(overflow).click()
+                tap("设置")
+            }
             fun scrollTo(text: String) {
                 val target = By.textContains(text)
                 repeat(6) {

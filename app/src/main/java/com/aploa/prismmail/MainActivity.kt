@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
+import android.view.MotionEvent
+import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -67,6 +69,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
@@ -157,6 +160,8 @@ private val FOLDERS = listOf(
     "drafts" to "草稿箱", "trash" to "已删除",
 )
 private const val PAGE = 30
+private const val SPLASH_HOLD_MS = 480L
+private const val SPLASH_FADE_MS = 180
 
 private enum class BulkAction { READ, DELETE }
 
@@ -221,6 +226,9 @@ private fun App(
     val context = LocalContext.current
     val api = remember { Api(prefs) }
     var onboardingDone by rememberSaveable { mutableStateOf(prefs.onboardingDone) }
+    // Show the original short brand transition over the already-loading content.
+    var splashVisible by rememberSaveable { mutableStateOf(prefs.onboardingDone) }
+    var splashMounted by rememberSaveable { mutableStateOf(prefs.onboardingDone) }
     var loggedIn by remember { mutableStateOf(prefs.sessionCookie.isNotEmpty()) }
     val scope = rememberCoroutineScope()
 
@@ -238,6 +246,15 @@ private fun App(
         }
     }
 
+    LaunchedEffect(splashMounted) {
+        if (splashMounted) {
+            delay(SPLASH_HOLD_MS)
+            splashVisible = false
+            delay(SPLASH_FADE_MS + 30L)
+            splashMounted = false
+        }
+    }
+
     if (!onboardingDone) {
         OnboardingScreen {
             prefs.onboardingDone = true
@@ -246,13 +263,22 @@ private fun App(
         return
     }
 
-    if (!loggedIn) {
-        LoginScreen(prefs, api) { loggedIn = true }
-    } else {
-        MailScreen(prefs, api, notificationTarget, onNotificationConsumed, settings, onSettingsChange,
-            onAuthExpired = ::expireSession) {
-            scope.launch(start = CoroutineStart.UNDISPATCHED) { api.logout() }
-            loggedIn = false
+    Box(Modifier.fillMaxSize()) {
+        if (!loggedIn) {
+            LoginScreen(prefs, api) { loggedIn = true }
+        } else {
+            MailScreen(prefs, api, notificationTarget, onNotificationConsumed, settings, onSettingsChange,
+                onAuthExpired = ::expireSession) {
+                scope.launch(start = CoroutineStart.UNDISPATCHED) { api.logout() }
+                loggedIn = false
+            }
+        }
+        if (splashMounted) {
+            AnimatedVisibility(
+                visible = splashVisible,
+                enter = fadeIn(tween(0)),
+                exit = fadeOut(tween(SPLASH_FADE_MS)),
+            ) { SplashScreen() }
         }
     }
 }
@@ -261,45 +287,75 @@ private fun App(
 @Composable
 private fun OnboardingScreen(onStart: () -> Unit) {
     val d = LocalDecodeColors.current
-    Column(
-        Modifier.fillMaxSize().background(d.canvas).systemBarsPadding()
-            .padding(horizontal = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    BoxWithConstraints(Modifier.fillMaxSize().background(d.canvas).systemBarsPadding(),
+        contentAlignment = Alignment.Center) {
+        val compact = maxHeight < 480.dp
+        val sphereSize = minOf(maxWidth * 0.82f, maxHeight * (if (compact) 0.38f else 0.48f), 340.dp)
+        Column(
+            Modifier.widthIn(max = 480.dp).fillMaxWidth()
+                .heightIn(max = maxHeight).verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = if (compact) 12.dp else 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            GlyphSphere(
+                modifier = Modifier.size(sphereSize),
+                color = d.accent,
+                animate = LocalDecodeMotion.current,
+            )
+            Spacer(Modifier.height(if (compact) 8.dp else 20.dp))
+            DecodeText(
+                text = "Welcome to AploaMail",
+                modifier = Modifier.fillMaxWidth(),
+                style = (if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium).copy(
+                    fontWeight = FontWeight(650), letterSpacing = (-0.8).sp),
+                color = d.textPrimary, decodeBg = d.canvas, durationMs = 560,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text("简洁 · 专注的邮件客户端",
+                style = MaterialTheme.typography.bodyMedium, color = d.textSecondary,
+                textAlign = TextAlign.Center)
+            Spacer(Modifier.height(6.dp))
+            Text("v${BuildConfig.VERSION_NAME}", style = monoTracking(11, FontWeight.Medium, d.textMuted))
+            Spacer(Modifier.height(if (compact) 16.dp else 36.dp))
+            Button(
+                onClick = onStart,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = d.btnPrimaryBg, contentColor = d.btnPrimaryText),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            ) { Text("开始使用", fontWeight = FontWeight.SemiBold, fontSize = 16.sp) }
+        }
+    }
+}
+
+/** 日常冷启动开屏（约 480ms + 180ms 淡出）：Decode 风格解码落定 / 经典风格淡入。 */
+@Composable
+private fun SplashScreen() {
+    val d = LocalDecodeColors.current
+    Box(
+        Modifier.fillMaxSize().background(d.canvas)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+            },
+        Alignment.Center,
     ) {
-        Spacer(Modifier.height(16.dp))
-        GlyphSphere(
-            modifier = Modifier.fillMaxWidth().weight(1.15f),
-            color = d.accent,
-            animate = LocalDecodeMotion.current,
-        )
-        DecodeText(
-            text = "Welcome to AploaMail",
-            modifier = Modifier.fillMaxWidth(),
-            style = MaterialTheme.typography.headlineMedium.copy(
-                fontWeight = FontWeight(650), letterSpacing = (-0.8).sp),
-            color = d.textPrimary,
-            decodeBg = d.canvas,
-            durationMs = 560,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(10.dp))
-        Text("简洁 · 专注的邮件客户端",
-            style = MaterialTheme.typography.bodyMedium, color = d.textSecondary,
-            textAlign = TextAlign.Center)
-        Spacer(Modifier.height(6.dp))
-        Text("v${BuildConfig.VERSION_NAME}",
-            style = monoTracking(11, FontWeight.Medium, d.textMuted))
-        Spacer(Modifier.weight(0.85f))
-        Button(
-            onClick = onStart,
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = d.btnPrimaryBg,
-                contentColor = d.btnPrimaryText,
-            ),
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-        ) { Text("开始使用", fontWeight = FontWeight.SemiBold, fontSize = 16.sp) }
-        Spacer(Modifier.height(26.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)).background(d.accent))
+            Spacer(Modifier.width(10.dp))
+            DecodeText(
+                text = "AploaMail",
+                style = MaterialTheme.typography.headlineLarge.copy(
+                    fontWeight = FontWeight(650), letterSpacing = (-1.2).sp),
+                color = d.textPrimary,
+                decodeBg = d.canvas,
+                durationMs = 420,
+            )
+        }
     }
 }
 
@@ -316,9 +372,10 @@ private fun LoginScreen(prefs: Prefs, api: Api, onDone: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    Box(Modifier.fillMaxSize().systemBarsPadding().imePadding(), contentAlignment = Alignment.Center) {
     Column(
-        Modifier.fillMaxSize().systemBarsPadding().imePadding()
-            .padding(horizontal = 28.dp).verticalScroll(rememberScrollState()),
+        Modifier.widthIn(max = 480.dp).fillMaxWidth()
+            .verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 20.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -367,7 +424,7 @@ private fun LoginScreen(prefs: Prefs, api: Api, onDone: () -> Unit) {
                 disabledContainerColor = d.bgActive,
                 disabledContentColor = d.textMuted,
             ),
-            modifier = Modifier.fillMaxWidth().height(50.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
             onClick = {
                 busy = true; error = ""
                 val target = if (hasEmbedded) embeddedServer else server
@@ -378,6 +435,7 @@ private fun LoginScreen(prefs: Prefs, api: Api, onDone: () -> Unit) {
                 }
             },
         ) { Text(if (busy) "登录中…" else "登录", fontWeight = FontWeight.SemiBold) }
+    }
     }
 }
 
@@ -845,19 +903,23 @@ private fun MailScreen(
         )
     }
 
+    val windowWidth = LocalConfiguration.current.screenWidthDp.dp
+    val fontScale = LocalDensity.current.fontScale
+    val compactToolbar = windowWidth < 440.dp || fontScale > 1.2f
+    val narrowToolbar = windowWidth < 320.dp || fontScale > 1.5f
     ModalNavigationDrawer(
         drawerState = drawer,
         drawerContent = {
             ModalDrawerSheet(
-                Modifier.width(310.dp),
+                Modifier.width(minOf(300.dp, windowWidth * 0.72f))
+                    .semantics { contentDescription = "导航侧栏" },
                 drawerContainerColor = d.sheet,
             ) {
                 LazyColumn(
                     Modifier.fillMaxHeight(),
                     contentPadding = PaddingValues(
-                        start = 14.dp, end = 14.dp,
-                        top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 18.dp,
-                        bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 18.dp,
+                        start = 10.dp, end = 10.dp,
+                        top = 12.dp, bottom = 12.dp,
                     ),
                 ) {
                     item {
@@ -1028,18 +1090,16 @@ private fun MailScreen(
                     title = {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                ToneGlyph(
-                                    folderSymbol(folder),
-                                    d.toneOf(folderTone(folder)),
-                                    size = 20.dp,
-                                )
-                                Spacer(Modifier.width(8.dp))
+                                if (!compactToolbar) {
+                                    ToneGlyph(folderSymbol(folder), d.toneOf(folderTone(folder)), size = 20.dp)
+                                    Spacer(Modifier.width(8.dp))
+                                }
                                 val animateFolder = folder != lastAnimatedFolder && LocalDecodeMotion.current
                                 LaunchedEffect(folder) { delay(380); lastAnimatedFolder = folder }
                                 DecodeText(
                                     text = FOLDERS.firstOrNull { it.first == folder }?.second ?: folder,
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontWeight = FontWeight(650)),
+                                    style = (if (compactToolbar) MaterialTheme.typography.titleMedium
+                                        else MaterialTheme.typography.titleLarge).copy(fontWeight = FontWeight(650)),
                                     color = d.textPrimary,
                                     decodeBg = d.canvas,
                                     durationMs = 360,
@@ -1058,11 +1118,11 @@ private fun MailScreen(
                         }
                     },
                     actions = {
-                        TextButton(onClick = { composeDraft = null; composing = true }) {
+                        if (!compactToolbar) TextButton(onClick = { composeDraft = null; composing = true }) {
                             Text("写信", color = d.accentInk, fontWeight = FontWeight.SemiBold)
                         }
                         // 平时只放一个放大镜图标；点击才展开搜索框。
-                        IconButton(
+                        if (!narrowToolbar) IconButton(
                             onClick = { if (searchExpanded) collapseSearch() else openSearch() },
                             modifier = Modifier.size(48.dp),
                         ) {
@@ -1076,7 +1136,7 @@ private fun MailScreen(
                                 LineGlyph("search", "搜索", d.textPrimary)
                             }
                         }
-                        IconButton(
+                        if (!compactToolbar) IconButton(
                             onClick = { showSettings = true },
                             modifier = Modifier.size(48.dp),
                         ) {
@@ -1084,9 +1144,25 @@ private fun MailScreen(
                         }
                         Box {
                             IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
-                                Text("⋮", fontSize = 20.sp)
+                                Text("⋮", fontSize = 20.sp,
+                                    modifier = Modifier.semantics { contentDescription = "更多操作" })
                             }
                             DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
+                                if (compactToolbar) {
+                                    DropdownMenuItem(text = { Text("写信") }, onClick = {
+                                        menuOpen = false; composeDraft = null; composing = true
+                                    })
+                                    DropdownMenuItem(text = { Text("设置") }, onClick = {
+                                        menuOpen = false; showSettings = true
+                                    })
+                                }
+                                if (narrowToolbar) DropdownMenuItem(
+                                    text = { Text(if (searchExpanded) "收起搜索" else "搜索") },
+                                    onClick = {
+                                        menuOpen = false
+                                        if (searchExpanded) collapseSearch() else openSearch()
+                                    })
+                                if (compactToolbar) HorizontalDivider(color = d.hairline)
                                 DropdownMenuItem(
                                     text = {
                                         Text(if (appliedSearch.isNotBlank())
@@ -1127,11 +1203,14 @@ private fun MailScreen(
                     Box(Modifier.size(5.dp).clip(CircleShape).background(syncColor))
                     Spacer(Modifier.width(6.dp))
                     Text("未读 $totalUnread", style = monoTracking(11, FontWeight.SemiBold, d.textSecondary))
+                    if (!compactToolbar) {
+                        Text("  ·  ", style = monoTracking(11, FontWeight.Normal, d.textFaint))
+                        Text("域 ${domains.size}", style = monoTracking(11, FontWeight.Normal, d.textSecondary))
+                    }
                     Text("  ·  ", style = monoTracking(11, FontWeight.Normal, d.textFaint))
-                    Text("域 ${domains.size}", style = monoTracking(11, FontWeight.Normal, d.textSecondary))
-                    Text("  ·  ", style = monoTracking(11, FontWeight.Normal, d.textFaint))
-                    Text(syncLabel, style = monoTracking(11, FontWeight.Medium, syncColor))
-                    Spacer(Modifier.weight(1f))
+                    Text(syncLabel, style = monoTracking(11, FontWeight.Medium, syncColor),
+                        modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.width(6.dp))
                     Text("${mails.size}/$total", style = monoTracking(11, FontWeight.Normal, d.textMuted))
                 }
                 if (d.mono) TickRule(d.hairline)
@@ -1561,6 +1640,7 @@ private fun DetailScreen(
     var actionBusy by remember(id) { mutableStateOf(false) }
     var actionError by remember(id) { mutableStateOf("") }
     var confirmDelete by remember(id) { mutableStateOf(false) }
+    var detailMenu by remember(id) { mutableStateOf(false) }
     LaunchedEffect(id, retry) {
         error = ""
         if (detail == null) detail = api.cachedDetail(id)
@@ -1604,11 +1684,45 @@ private fun DetailScreen(
                     navigationIconContentColor = d.textPrimary,
                     actionIconContentColor = d.textPrimary,
                 ),
-                title = { DecodeText("邮件详情", style = MaterialTheme.typography.titleLarge.copy(
-                    fontWeight = FontWeight(650)), color = d.textPrimary, decodeBg = d.reader,
-                    durationMs = 320, maxLines = 1) },
+                title = { Text("邮件详情", style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight(650), color = d.textPrimary) },
                 navigationIcon = {
                     IconButton(onClick = onBack) { LineGlyph("back", "返回", d.textPrimary) }
+                },
+                actions = {
+                    Box {
+                        IconButton(onClick = { detailMenu = true }) {
+                            Text("⋮", fontSize = 20.sp, modifier = Modifier.semantics {
+                                contentDescription = "邮件操作"
+                            })
+                        }
+                        DropdownMenu(detailMenu, onDismissRequest = { detailMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text(if (actionItem?.isStarred == true) "取消星标" else "星标") },
+                                enabled = !actionBusy && detail != null,
+                                onClick = {
+                                    detailMenu = false
+                                    val current = actionItem
+                                    if (current != null) {
+                                        actionBusy = true; actionError = ""
+                                        scope.launch {
+                                            try {
+                                                api.setStarred(id, !current.isStarred)
+                                                val updated = current.copy(isStarred = !current.isStarred)
+                                                detail = detail?.copy(item = updated)
+                                                onUpdate(updated)
+                                            } catch (e: CancellationException) { throw e }
+                                            catch (_: Exception) { actionError = "星标操作失败，请重试" }
+                                            finally { actionBusy = false }
+                                        }
+                                    }
+                                })
+                            DropdownMenuItem(text = { Text("删除", color = d.rose) },
+                                enabled = !actionBusy && actionItem != null, onClick = {
+                                    detailMenu = false; confirmDelete = true
+                                })
+                        }
+                    }
                 },
             )
         },
@@ -1624,134 +1738,119 @@ private fun DetailScreen(
                             onClick = { mail?.let { onCompose(draftFor(it, false)) } }) { Text("回复") }
                         TextButton(enabled = !actionBusy && mail != null,
                             onClick = { mail?.let { onCompose(draftFor(it, true)) } }) { Text("转发") }
-                        TextButton(enabled = !actionBusy && detail != null, onClick = {
-                            val current = actionItem ?: return@TextButton
-                            actionBusy = true; actionError = ""
-                            scope.launch {
-                                try {
-                                    api.setStarred(id, !current.isStarred)
-                                    val updated = current.copy(isStarred = !current.isStarred)
-                                    detail = detail?.copy(item = updated)
-                                    onUpdate(updated)
-                                } catch (e: CancellationException) { throw e }
-                                catch (_: Exception) { actionError = "星标操作失败，请重试" }
-                                finally { actionBusy = false }
-                            }
-                        }) { Text(if (actionItem?.isStarred == true) "取消星标" else "星标") }
-                        TextButton(enabled = !actionBusy && actionItem != null,
-                            onClick = { confirmDelete = true }) { Text("删除", color = d.rose) }
+
                     }
                 }
             }
         },
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            val initialSummary = remember(id) { summary }
-            val item = initialSummary ?: detail?.item
-            var expandSubject by remember(id) { mutableStateOf(false) }
-            if (item != null) {
+        val readerScroll = rememberScrollState()
+        Box(Modifier.padding(pad).fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            // The header and both body formats share the same vertical scroll surface.
+            Column(Modifier.widthIn(max = 760.dp).fillMaxWidth().fillMaxHeight()
+                .verticalScroll(readerScroll)) {
+                val item = detail?.item ?: summary
+                if (item != null) {
                     val (name, addr) = parseSender(item.sender)
                     val tone = d.toneOf(domainTone(item.recipientDomain.ifEmpty { item.sender }))
-                    Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                        Text(
+                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        DecodeText(
                             text = item.subject.ifEmpty { "(无主题)" },
-                            modifier = Modifier.fillMaxWidth().clickable { expandSubject = !expandSubject },
-                            style = MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight(650)),
-                            color = d.textPrimary,
-                            maxLines = if (expandSubject) 8 else 3,
-                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight(650)),
+                            color = d.textPrimary, decodeBg = d.reader, durationMs = 460,
                         )
-                        Spacer(Modifier.height(14.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
-                                    .background(tone.bg),
-                                Alignment.Center,
-                            ) {
-                                Text(name.ifEmpty { "?" }.take(1).uppercase(),
-                                    color = tone.fg,
+                        Spacer(Modifier.height(12.dp))
+                        Row(verticalAlignment = Alignment.Top) {
+                            Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(tone.bg),
+                                Alignment.Center) {
+                                Text(name.ifEmpty { "?" }.take(1).uppercase(), color = tone.fg,
                                     fontWeight = FontWeight.Bold)
                             }
-                            Spacer(Modifier.width(12.dp))
+                            Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(name.ifEmpty { "(未知发件人)" },
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = d.textPrimary,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (addr.isNotEmpty() && addr != name) {
-                                    Text(addr, style = MaterialTheme.typography.bodySmall,
-                                        color = d.textMuted,
-                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
+                                Text(name.ifEmpty { "(未知发件人)" }, fontWeight = FontWeight.SemiBold,
+                                    color = d.textPrimary)
+                                if (addr.isNotEmpty() && addr != name) Text(addr,
+                                    style = MaterialTheme.typography.bodySmall, color = d.textMuted)
+                                Text(formatFullDate(item.createdAt),
+                                    style = monoTracking(10, FontWeight.Normal, d.textMuted))
                             }
-                            Text(formatFullDate(item.createdAt),
-                                style = monoTracking(10, FontWeight.Normal, d.textMuted))
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                         Text("收件人：${item.recipientAddress.ifEmpty { item.recipient }}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = d.textSecondary)
+                            style = MaterialTheme.typography.bodySmall, color = d.textSecondary)
+                        val attachments = detail?.attachments.orEmpty()
+                        if (attachments.isNotEmpty()) Text("附件：${attachments.joinToString("、")}",
+                            style = MaterialTheme.typography.bodySmall, color = d.textSecondary)
                     }
                     HorizontalDivider(thickness = 1.dp, color = d.hairline)
-            }
-            if (error.isNotEmpty()) {
-                Row(Modifier.padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(error, color = d.rose, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { retry++ }) { Text("重试") }
                 }
-            }
-            val mail = detail
-            if (mail == null) {
-                if (error.isEmpty()) {
-                    if (item == null) DetailSkeleton(d)
-                    else LinearProgressIndicator(Modifier.fillMaxWidth(), color = d.accent)
+                if (error.isNotEmpty()) {
+                    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(error, color = d.rose, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { retry++ }) { Text("重试") }
+                    }
                 }
-            } else {
-                if (mail.attachments.isNotEmpty()) Text("附件：${mail.attachments.joinToString("、")}",
-                    style = MaterialTheme.typography.bodySmall, color = d.textSecondary,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
-                if (mail.bodyHtml.isNotBlank()) {
+                val mail = detail
+                if (mail == null) {
+                    if (error.isEmpty()) {
+                        if (item == null) DetailSkeleton(d)
+                        else LinearProgressIndicator(Modifier.fillMaxWidth(), color = d.accent)
+                    }
+                } else if (mail.bodyHtml.isNotBlank()) {
                     val bgCss = d.reader.toHexRgb()
                     val fgCss = d.textPrimary.toHexRgb()
                     val linkCss = d.accentInk.toHexRgb()
+                    val textZoom = (LocalDensity.current.fontScale * 100).roundToInt()
                     AndroidView(
-                        modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
                         factory = { ctx ->
-                            WebView(ctx).apply {
+                            // Wrap-content WebView: the Compose reader owns vertical scrolling.
+                            object : WebView(ctx) {
+                                override fun onTouchEvent(event: MotionEvent): Boolean {
+                                    val handled = super.onTouchEvent(event)
+                                    if (event.pointerCount == 1) parent?.requestDisallowInterceptTouchEvent(false)
+                                    return handled
+                                }
+                            }.apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                                isVerticalScrollBarEnabled = false
                                 setBackgroundColor(AndroidColor.TRANSPARENT)
                                 settings.javaScriptEnabled = false
                                 settings.allowFileAccess = false
                                 settings.allowContentAccess = false
                                 settings.domStorageEnabled = false
-                                settings.loadWithOverviewMode = true
+                                settings.loadWithOverviewMode = false
                                 settings.useWideViewPort = true
                                 webViewClient = object : WebViewClient() {
-                                    override fun shouldOverrideUrlLoading(
-                                        view: WebView?, request: WebResourceRequest?,
-                                    ): Boolean = true
+                                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean = true
+                                    override fun onPageFinished(view: WebView, url: String?) {
+                                        view.requestLayout()
+                                    }
                                 }
                             }
                         },
                         update = { wv ->
+                            wv.settings.textZoom = textZoom
                             val html = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
-                                "<style>html{background:$bgCss}img{max-width:100%;height:auto}" +
-                                "body{font-family:sans-serif;word-break:break-word;margin:16px;" +
+                                "<style>html{background:$bgCss}img,video{max-width:100%!important;height:auto!important}" +
+                                "body{font-family:sans-serif;overflow-wrap:anywhere;margin:16px;" +
                                 "background:$bgCss;color:$fgCss;line-height:1.55}" +
-                                "a{color:$linkCss}</style>" +
-                                mail.bodyHtml
+                                "table{max-width:100%}a{color:$linkCss}</style>" + mail.bodyHtml
                             if (wv.tag != html) {
                                 wv.tag = html
                                 wv.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
                             }
                         },
+                        onRelease = { it.destroy() },
                     )
                 } else {
-                    Text(mail.bodyText.ifEmpty { "(无正文)" },
-                        color = d.textPrimary,
-                        modifier = Modifier.fillMaxSize().navigationBarsPadding()
-                            .padding(20.dp).verticalScroll(rememberScrollState()))
+                    Text(mail.bodyText.ifEmpty { "(无正文)" }, color = d.textPrimary,
+                        modifier = Modifier.fillMaxWidth().padding(16.dp))
                 }
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
@@ -1890,8 +1989,9 @@ private fun ComposeScreen(api: Api, draft: ComposeDraft? = null, onDone: (sent: 
             )
         },
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize().imePadding()
-            .navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)
+        Column(Modifier.padding(pad).fillMaxSize().wrapContentWidth(Alignment.CenterHorizontally)
+            .widthIn(max = 760.dp).fillMaxWidth().imePadding()
+            .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)
             .verticalScroll(rememberScrollState())) {
             Box {
                 OutlinedButton(onClick = { menuOpen = true }, shape = RoundedCornerShape(12.dp),
@@ -1956,7 +2056,8 @@ private fun SettingsScreen(
                 }) { LineGlyph("back", "返回", d.textPrimary) } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = d.canvas))
         }) { insets ->
-            Column(Modifier.padding(insets).fillMaxSize().padding(20.dp)) {
+            Column(Modifier.padding(insets).fillMaxSize().wrapContentWidth(Alignment.CenterHorizontally)
+                .widthIn(max = 680.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
                 if (diagnostics) {
                     val ctx = LocalContext.current
                     var refresh by remember { mutableStateOf(0) }
@@ -1991,7 +2092,9 @@ private fun SettingsScreen(
                     Text("许可：私有仓库未声明公开许可", color = d.textSecondary)
                     Text("点击标志回看首次引导", color = d.textMuted)
                     if (preview) {
-                        GlyphSphere(Modifier.fillMaxWidth().weight(1f), d.accent, LocalDecodeMotion.current)
+                        val previewSize = minOf(LocalConfiguration.current.screenWidthDp.dp * 0.72f, 280.dp)
+                        GlyphSphere(Modifier.align(Alignment.CenterHorizontally).size(previewSize),
+                            d.accent, LocalDecodeMotion.current)
                     }
                 }
             }
@@ -2017,9 +2120,9 @@ private fun SettingsScreen(
         },
     ) { pad ->
         Column(
-            Modifier.padding(pad).fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
+            Modifier.padding(pad).fillMaxSize().wrapContentWidth(Alignment.CenterHorizontally)
+                .widthIn(max = 680.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp),
         ) {
             Spacer(Modifier.height(6.dp))
             SettingsSection("外观模式 · APPEARANCE")

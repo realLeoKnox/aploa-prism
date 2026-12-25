@@ -92,9 +92,14 @@ fun DecodeText(
 
     if (!animate) {
         // 简约经典 / 关闭解码动效：文本切换改为柔和淡入，同样无闪烁。
+        val alpha = remember(text) { Animatable(1f) }
+        LaunchedEffect(text) {
+            alpha.snapTo(0f)
+            alpha.animateTo(1f, tween(durationMillis = 200))
+        }
         Text(
             text = text,
-            modifier = modifier,
+            modifier = modifier.graphicsLayer { this.alpha = alpha.value },
             color = resolvedColor,
             style = style,
             maxLines = maxLines,
@@ -328,4 +333,3 @@ fun GlyphSphere(
         }
     }
 }
-

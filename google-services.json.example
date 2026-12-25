@@ -1,0 +1,11 @@
+{
+  "_comment": "Replace with the real file from Firebase Console (Android app, package com.aploa.prismmail), save as app/google-services.json, then rebuild. Do not commit the real file if your repo is public.",
+  "project_info": { "project_number": "000000000000", "project_id": "placeholder", "storage_bucket": "placeholder.appspot.com" },
+  "client": [{
+    "client_info": { "mobilesdk_app_id": "1:000000000000:android:0000000000000000", "android_client_info": { "package_name": "com.aploa.prismmail" } },
+    "oauth_client": [],
+    "api_key": [{ "current_key": "PLACEHOLDER" }],
+    "services": { "appinvite_service": { "other_platform_oauth_client": [] } }
+  }],
+  "configuration_version": "1"
+}

@@ -1,7 +1,7 @@
 name: Dot Android regression (private branch)
 on:
   push:
-    branches: ['dot/android-ux-p0-p1', 'dot/android-ux-p2', 'dot/android-ux-feedback', 'dot/android-ux-feedback-verification', 'dot/p0-notification-route', 'dot/p0-notification-route-verification']
+    branches: ['dot/android-ux-p0-p1', 'dot/android-ux-p2', 'dot/android-ux-feedback', 'dot/android-ux-feedback-verification', 'dot/p0-notification-route', 'dot/p0-notification-route-verification', 'dot/p0-notification-route-fix']
   workflow_dispatch:
 permissions:
   contents: read

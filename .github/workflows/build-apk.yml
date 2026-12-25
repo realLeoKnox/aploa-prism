@@ -3,7 +3,7 @@ name: Build AploaMail APK
 on:
   workflow_dispatch:
   push:
-    branches: [main, 'dot/android-ux-feedback', 'dot/p0-notification-route']
+    branches: [main, 'dot/android-ux-feedback', 'dot/p0-notification-route', 'dot/p0-notification-route-fix']
 
 jobs:
   build:
@@ -26,7 +26,7 @@ jobs:
         run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
 
       - name: Require private configuration for feedback APK
-        if: github.ref == 'refs/heads/dot/android-ux-feedback' || github.ref == 'refs/heads/dot/p0-notification-route'
+        if: github.ref == 'refs/heads/dot/android-ux-feedback' || github.ref == 'refs/heads/dot/p0-notification-route' || github.ref == 'refs/heads/dot/p0-notification-route-fix'
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           PRISM_SERVER: ${{ secrets.PRISM_SERVER }}
@@ -79,7 +79,7 @@ jobs:
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging "$APK" | grep -E "package:|application-label:"
 
       - name: Verify private configuration was compiled
-        if: github.ref == 'refs/heads/dot/android-ux-feedback' || github.ref == 'refs/heads/dot/p0-notification-route'
+        if: github.ref == 'refs/heads/dot/android-ux-feedback' || github.ref == 'refs/heads/dot/p0-notification-route' || github.ref == 'refs/heads/dot/p0-notification-route-fix'
         run: |
           python3 - <<'PY'
           from pathlib import Path

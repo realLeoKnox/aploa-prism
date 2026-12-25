@@ -2,10 +2,8 @@ package com.aploa.prismmail
 
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
 import android.os.Build
-import androidx.core.app.NotificationCompat
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -45,16 +43,7 @@ class PrismFcmService : FirebaseMessagingService() {
             )
         }
         val nonce = UUID.randomUUID().toString()
-        val intent = PushIntent.create(this, result, account, nonce)
-        val pending = PendingIntent.getActivity(
-            this, 0, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val notif = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_dialog_email)
-            .setContentTitle(title).setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setAutoCancel(true).setContentIntent(pending).build()
+        val notif = PushNotification.build(this, CHANNEL, title, body, result, account, nonce)
         nm.notify("mail:$nonce", 0, notif)
         PushTrace.record(this, "notification posted id=${result.status}")
     }

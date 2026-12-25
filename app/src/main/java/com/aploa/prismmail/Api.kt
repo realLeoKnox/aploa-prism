@@ -103,9 +103,15 @@ class Prefs(context: Context) {
             editor.putString(k, encrypted).putLong("time:$k", System.currentTimeMillis()).apply()
         }
     }
-    /** 首次启动引导只展示一次（默认 false）。 */
+    /** Missing flag on installs upgraded from older versions must not replay onboarding. */
+    private val upgradedInstall: Boolean = runCatching {
+        @Suppress("DEPRECATION")
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        info.lastUpdateTime > info.firstInstallTime
+    }.getOrDefault(false)
     var onboardingDone: Boolean
-        get() = sp.getBoolean("onboarding_done", false)
+        get() = sp.getBoolean("onboarding_done",
+            upgradedInstall || sp.contains("username") || sp.contains("prism_session"))
         set(v) = sp.edit().putBoolean("onboarding_done", v).apply()
     /** 外观模式：system / light / dark。 */
     var appearanceKey: String
@@ -280,9 +286,9 @@ class Api(private val prefs: Prefs) {
     }
 
     suspend fun logout() {
-        val req = request("/api/auth/logout").post("{}".toRequestBody(jsonType)).build()
+        val req = runCatching { request("/api/auth/logout").post("{}".toRequestBody(jsonType)).build() }.getOrNull()
         prefs.clearSession()
-        try { exec(req, acceptCookie = false) } catch (_: Exception) { /* local logout regardless */ }
+        try { if (req != null) exec(req, acceptCookie = false) } catch (_: Exception) { /* local logout regardless */ }
     }
 
     /** Best-effort FCM token registration. Backend endpoint may not exist yet (404 ignored). */
@@ -353,8 +359,22 @@ class Api(private val prefs: Prefs) {
         val req = request("/api/mails").url(url.build()).get().build()
         val (code, body) = exec(req)
         val obj = ensureOk(code, body)
-        if (offset == 0 && limit == 30 && mailboxId == null) withContext(Dispatchers.IO) {
-            prefs.writeCache(pageKey(folder, search, recipientDomain, recipientAddress), generation, obj)
+        if (offset == 0 && mailboxId == null) withContext(Dispatchers.IO) {
+            val rows = obj.optJSONArray("items") ?: JSONArray()
+            val summaries = JSONArray()
+            for (i in 0 until minOf(30, rows.length())) {
+                val row = rows.getJSONObject(i)
+                // Store only summary fields, even if the server starts returning bodies.
+                val summary = JSONObject()
+                listOf("id","mailbox_id","mailbox_address","folder","sender","recipient",
+                    "recipient_address","recipient_domain","subject","preview","is_read",
+                    "is_starred","has_attachments","created_at").forEach { key ->
+                    if (row.has(key)) summary.put(key, row.opt(key))
+                }
+                summaries.put(summary)
+            }
+            prefs.writeCache(pageKey(folder, search, recipientDomain, recipientAddress),
+                generation, JSONObject().put("total", obj.optInt("total")).put("items", summaries))
         }
         return parsePage(obj)
     }

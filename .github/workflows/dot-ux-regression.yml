@@ -1,7 +1,7 @@
 name: Dot Android regression (private branch)
 on:
   push:
-    branches: ['dot/android-ux-p0-p1', 'dot/android-ux-p2', 'dot/android-ux-feedback', 'dot/android-ux-feedback-verification', 'dot/p0-notification-route']
+    branches: ['dot/android-ux-p0-p1', 'dot/android-ux-p2', 'dot/android-ux-feedback', 'dot/android-ux-feedback-verification', 'dot/p0-notification-route', 'dot/p0-notification-route-verification']
   workflow_dispatch:
 permissions:
   contents: read
@@ -121,15 +121,20 @@ jobs:
             fi
             adb pull /data/local/tmp/dot-layout "$dir/screens" || true
           }
-          # Regress the actual reported screen problems using isolated synthetic data.
-          run_case compact "320x640" "1.0" ReaderLayoutRegressionTest
-          run_case tall "412x915" "1.0" ReaderLayoutRegressionTest
-          run_case wide-large-font "800x480" "1.3" ReaderLayoutRegressionTest
-          # Preserve the earlier full ten-detail coverage and cache test, separately.
-          run_case list-and-detail "320x640" "1.0" StartupDetailRegressionTest
-          run_case notification-route "320x640" "1.0" NotificationRouteRegressionTest
-          run_case attachment "320x640" "1.0" AttachmentRegressionTest
-          run_case encrypted-cache "320x640" "1.0" CacheRegressionTest
+          if [ "$GITHUB_REF_NAME" = "dot/p0-notification-route-verification" ]; then
+            # Focus only on the failed tray-click boundary. The prior six cases passed.
+            run_case notification-route "320x640" "1.0" NotificationRouteRegressionTest
+          else
+            # Regress the actual reported screen problems using isolated synthetic data.
+            run_case compact "320x640" "1.0" ReaderLayoutRegressionTest
+            run_case tall "412x915" "1.0" ReaderLayoutRegressionTest
+            run_case wide-large-font "800x480" "1.3" ReaderLayoutRegressionTest
+            # Preserve the earlier full ten-detail coverage and cache test, separately.
+            run_case list-and-detail "320x640" "1.0" StartupDetailRegressionTest
+            run_case notification-route "320x640" "1.0" NotificationRouteRegressionTest
+            run_case attachment "320x640" "1.0" AttachmentRegressionTest
+            run_case encrypted-cache "320x640" "1.0" CacheRegressionTest
+          fi
           exit "$status"
       - uses: actions/upload-artifact@v4
         if: always()

@@ -70,20 +70,62 @@ class NotificationRouteRegressionTest {
                     .setSmallIcon(android.R.drawable.ic_dialog_email).setContentTitle(title)
                     .setContentText("Synthetic fixture").setContentIntent(pi).setAutoCancel(true).build())
             }
-            fun tapNotification(title: String) {
+            fun snapshot(name: String) {
+                // Only a disposable emulator with synthetic data reaches this code.
+                device.executeShellCommand("mkdir -p /data/local/tmp/dot-layout")
+                device.executeShellCommand("screencap -p /data/local/tmp/dot-layout/$name.png")
+                val tree = java.io.ByteArrayOutputStream()
+                device.dumpWindowHierarchy(tree)
+                val encoded = android.util.Base64.encodeToString(tree.toByteArray(), android.util.Base64.NO_WRAP)
+                device.executeShellCommand("printf '%s' '$encoded' | base64 -d > /data/local/tmp/dot-layout/$name.xml")
+            }
+            fun bindings(stage: String) {
+                val active = nm.activeNotifications
+                active.forEach { n ->
+                    android.util.Log.i("AploaRouteFixture", "$stage tag=${n.tag} id=${n.id} group=${n.groupKey} " +
+                        "summary=${n.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0} " +
+                        "content=${n.notification.contentIntent} first=${n.notification.contentIntent == first} second=${n.notification.contentIntent == second}")
+                }
+                val pending = device.executeShellCommand("dumpsys activity intents | grep -A 5 -B 1 com.aploa.prismmail")
+                pending.lineSequence().forEach { android.util.Log.i("AploaRouteFixture", "$stage PI $it") }
+            }
+            fun tapNotification(title: String, tag: String, expected: PendingIntent, body: String) {
+                val until = SystemClock.elapsedRealtime() + 5_000
+                while (nm.activeNotifications.none { it.tag == tag } && SystemClock.elapsedRealtime() < until)
+                    SystemClock.sleep(100)
+                bindings("before-$tag")
+                val posted = nm.activeNotifications.singleOrNull { it.tag == tag }
+                assertNotNull("Notification $tag absent", posted)
+                assertEquals("System notification contentIntent differs from created PendingIntent", expected, posted?.notification?.contentIntent)
                 assertTrue(device.openNotification())
                 waitText(title)
-                device.findObject(By.text(title)).click()
+                device.waitForIdle()
+                snapshot("before-$tag")
+                val titleNode = device.findObject(By.text(title))
+                android.util.Log.i("AploaRouteFixture", "tap title=$title bounds=${titleNode.visibleBounds}")
+                titleNode.click()
+                if (!device.wait(Until.hasObject(By.textContains(body)), 15_000)) {
+                    snapshot("after-failed-$tag")
+                    bindings("after-failed-$tag")
+                    // This supplemental diagnostic must NEVER turn a failed tray tap into a pass.
+                    // Sending exactly the same token while the now-visible app is foreground
+                    // distinguishes PendingIntent creation/delivery from the SystemUI click boundary.
+                    val direct = runCatching {
+                        expected.send()
+                        device.wait(Until.hasObject(By.textContains(body)), 15_000)
+                    }.getOrDefault(false)
+                    android.util.Log.i("AploaRouteFixture", "direct_same_pending_intent_route=$direct tag=$tag")
+                    snapshot("after-direct-$tag")
+                    fail("Tray tap did not route to $body; direct same PendingIntent=$direct")
+                }
             }
             // Both actual tray notifications coexist before any Activity is started.
             post("fixture-1", "Route notification one", first)
             post("fixture-2", "Route notification two", second)
-            tapNotification("Route notification one")
-            waitText("Route body 1")
+            tapNotification("Route notification one", "fixture-1", first, "Route body 1")
             backToInbox()
             // Foreground Activity routes via onNewIntent, second pending remains independent.
-            tapNotification("Route notification two")
-            waitText("Route body 2")
+            tapNotification("Route notification two", "fixture-2", second, "Route body 2")
             backToInbox()
             device.pressHome()
             // Simulate Firebase's launcher Intent extras in a backgrounded task.
@@ -110,9 +152,9 @@ class NotificationRouteRegressionTest {
             assertFalse(trace.contains("synthetic-fcm"))
             assertFalse(trace.contains(ids[0].toString()))
             // Uncached direct route: open the reader and attempt fetch by ID, not a list lookup.
-            post("fixture-uncached", "Route uncached notification", pending(999L))
-            tapNotification("Route uncached notification")
-            waitText("邮件详情")
+            val uncached = pending(999L)
+            post("fixture-uncached", "Route uncached notification", uncached)
+            tapNotification("Route uncached notification", "fixture-uncached", uncached, "邮件详情")
             val deadline = SystemClock.elapsedRealtime() + 10_000L
             while (SystemClock.elapsedRealtime() < deadline &&
                 !PushTrace.recent(ctx).contains("detail cache_miss")) SystemClock.sleep(150)

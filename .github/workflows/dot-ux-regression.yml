@@ -53,8 +53,11 @@ jobs:
           test -e /dev/kvm
           sudo chown "$USER" /dev/kvm
           echo no | avdmanager create avd -n dot_regression -k "system-images;android-34;google_apis;x86_64"
-          emulator -avd dot_regression -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot > /tmp/emulator.log 2>&1 &
-          timeout 300 adb wait-for-device
+          "$ANDROID_HOME/emulator/emulator" -avd dot_regression -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot > /tmp/emulator.log 2>&1 &
+          EMULATOR_PID=$!
+          sleep 5
+          if ! kill -0 "$EMULATOR_PID"; then cat /tmp/emulator.log; exit 1; fi
+          timeout 300 adb wait-for-device || { cat /tmp/emulator.log; exit 1; }
           timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 5; done'
           gradle connectedDebugAndroidTest --no-daemon
       - uses: actions/upload-artifact@v4

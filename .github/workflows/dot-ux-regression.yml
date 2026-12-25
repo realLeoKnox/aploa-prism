@@ -57,11 +57,14 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
           echo no | avdmanager create avd --force -n dot_regression -k "system-images;android-34;google_apis;x86_64" -p "$ANDROID_AVD_HOME/dot_regression.avd"
           test -f "$ANDROID_AVD_HOME/dot_regression.avd/config.ini"
+          sed -i '/^disk.dataPartition.size=/d' "$ANDROID_AVD_HOME/dot_regression.avd/config.ini"
+          printf 'disk.dataPartition.size=2048M\n' >> "$ANDROID_AVD_HOME/dot_regression.avd/config.ini"
+          df -h "$ANDROID_AVD_HOME"
           if [ ! -f "$ANDROID_AVD_HOME/dot_regression.ini" ]; then
             printf "avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n" "$ANDROID_AVD_HOME/dot_regression.avd" > "$ANDROID_AVD_HOME/dot_regression.ini"
           fi
           "$ANDROID_HOME/emulator/emulator" -list-avds
-          "$ANDROID_HOME/emulator/emulator" -avd dot_regression -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot > /tmp/emulator.log 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -avd dot_regression -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot -no-metrics -partition-size 2048 > /tmp/emulator.log 2>&1 &
           EMULATOR_PID=$!
           sleep 5
           if ! kill -0 "$EMULATOR_PID"; then cat /tmp/emulator.log; exit 1; fi

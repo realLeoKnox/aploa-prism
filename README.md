@@ -1,7 +1,7 @@
 # PrismMail Android (MVP)
 
 Kotlin + Jetpack Compose 原生客户端，单 Activity，minSdk 26 / targetSdk 34。
-默认服务器 `https://your-prism-server.example`（登录页可改）。
+默认服务器构建时注入（PRISM_SERVER 环境变量 / -PprismServer / local.properties 的 prismServer，登录页可改）。
 
 ## 功能
 - 登录：`POST /api/auth/login`，保存 `prism_session` cookie（SharedPreferences），启动时 `GET /api/auth/me` 校验会话；请求带 `X-Requested-With: prismmail`（后端据此允许 mark_read/force_sync）。
@@ -25,6 +25,7 @@ Kotlin + Jetpack Compose 原生客户端，单 Activity，minSdk 26 / targetSdk 
 需要 JDK 17 + Android SDK（platform 34、build-tools 34.0.0）。
 ```bash
 export JAVA_HOME=/path/to/jdk17
+export PRISM_SERVER=https://your-prism-server.example
 echo "sdk.dir=/path/to/android-sdk" > local.properties
 ./gradlew assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk

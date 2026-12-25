@@ -16,13 +16,23 @@ android {
         applicationId = "com.aploa.prismmail"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "0.2.0"
+        versionCode = 6
+        versionName = "0.3.0"
+        // Default server injected at build time: PRISM_SERVER env var,
+        // -PprismServer property, or local.properties prismServer. Never hardcode.
+        val prismServer = System.getenv("PRISM_SERVER")?.takeIf { it.isNotBlank() }
+            ?: (project.findProperty("prismServer") as String?)
+            ?: java.util.Properties().apply {
+                val f = rootProject.file("local.properties")
+                if (f.exists()) f.inputStream().use { load(it) }
+            }.getProperty("prismServer")
+            ?: ""
+        buildConfigField("String", "DEFAULT_SERVER", "\"$prismServer\"")
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
 }
 dependencies {

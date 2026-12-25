@@ -1,7 +1,7 @@
 name: Dot Android regression (private branch)
 on:
   push:
-    branches: ['dot/android-ux-p0-p1', 'dot/android-ux-p2', 'dot/android-ux-feedback']
+    branches: ['dot/android-ux-p0-p1', 'dot/android-ux-p2', 'dot/android-ux-feedback', 'dot/android-ux-feedback-verification']
   workflow_dispatch:
 permissions:
   contents: read
@@ -49,7 +49,7 @@ jobs:
           df -h /
           sudo rm -rf -- /usr/share/dotnet /opt/ghc /usr/local/share/boost
           df -h /
-      - run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "emulator" "system-images;android-34;google_apis;x86_64"
+      - run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "emulator" "system-images;android-34;default;x86_64"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
@@ -60,7 +60,7 @@ jobs:
           export ANDROID_AVD_HOME="$RUNNER_TEMP/dot-avd"
           export ANDROID_USER_HOME="$RUNNER_TEMP/dot-android"
           mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
-          echo no | avdmanager create avd --force -n dot_regression -k "system-images;android-34;google_apis;x86_64" -p "$ANDROID_AVD_HOME/dot_regression.avd"
+          echo no | avdmanager create avd --force -n dot_regression -k "system-images;android-34;default;x86_64" -p "$ANDROID_AVD_HOME/dot_regression.avd"
           test -f "$ANDROID_AVD_HOME/dot_regression.avd/config.ini"
           sed -i '/^disk.dataPartition.size=/d' "$ANDROID_AVD_HOME/dot_regression.avd/config.ini"
           printf 'disk.dataPartition.size=2048M\n' >> "$ANDROID_AVD_HOME/dot_regression.avd/config.ini"
@@ -85,13 +85,15 @@ jobs:
             adb shell wm density 160
             adb shell settings put system font_scale "$scale"
             adb shell pm clear com.aploa.prismmail || true
+            adb shell mkdir -p /data/local/tmp/dot-layout
+            adb shell 'rm -f /data/local/tmp/dot-layout/*'
             adb logcat -c
             sleep 3
             gradle connectedDebugAndroidTest --no-daemon \
               -Pandroid.testInstrumentationRunnerArguments.class="com.aploa.prismmail.$clazz" || status=1
             cp -a app/build/reports/androidTests/. "$dir/" || true
             adb logcat -d > "$dir/logcat.txt" || true
-            adb pull /sdcard/Android/data/com.aploa.prismmail/files "$dir/screens" || true
+            adb pull /data/local/tmp/dot-layout "$dir/screens" || true
           }
           # Regress the actual reported screen problems using isolated synthetic data.
           run_case compact "320x640" "1.0" ReaderLayoutRegressionTest

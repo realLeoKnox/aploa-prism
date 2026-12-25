@@ -15,7 +15,8 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
+import java.io.ByteArrayOutputStream
+import android.view.accessibility.AccessibilityNodeInfo
 
 /** Synthetic content only, never run with embedded production configuration. */
 @RunWith(AndroidJUnit4::class)
@@ -36,9 +37,25 @@ class ReaderLayoutRegressionTest {
             ctx.startActivity(intent)
         }
         fun waitText(value: String) = device.wait(Until.hasObject(By.textContains(value)), 15_000)
+        val outputDir = "/data/local/tmp/dot-layout"
+        device.executeShellCommand("mkdir -p $outputDir")
         fun shot(name: String) {
-            val dir = ctx.getExternalFilesDir(null) ?: return
-            device.takeScreenshot(File(dir, "layout-${device.displayWidth}x${device.displayHeight}-$name.png"))
+            // Save under shell ownership: Gradle uninstalls app/test APKs before host-side adb pull.
+            val stem = "$outputDir/layout-${device.displayWidth}x${device.displayHeight}-$name"
+            device.executeShellCommand("screencap -p $stem.png")
+            val xml = ByteArrayOutputStream()
+            device.dumpWindowHierarchy(xml)
+            val encoded = android.util.Base64.encodeToString(xml.toByteArray(), android.util.Base64.NO_WRAP)
+            device.executeShellCommand("printf '%s' '' > $stem.b64")
+            for (chunk in encoded.chunked(4000)) device.executeShellCommand("printf '%s' '$chunk' >> $stem.b64")
+            device.executeShellCommand("base64 -d $stem.b64 > $stem.xml; rm -f $stem.b64")
+            android.util.Log.i("AploaLayout", "Saved $name on ${device.displayWidth}x${device.displayHeight}")
+        }
+        fun scrollNode(n: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (n == null) return null
+            if (n.isScrollable && n.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }) return n
+            for (i in 0 until n.childCount) scrollNode(n.getChild(i))?.let { return it }
+            return null
         }
         try {
             prefs.onboardingDone = false
@@ -108,21 +125,40 @@ class ReaderLayoutRegressionTest {
                 shot("reader-$id-top")
                 // Start the gesture inside the actual reader viewport (after toolbar, before bottom actions).
                 // For HTML, swipe inside the WebView itself, not the native header.
-                repeat(5) {
-                    if (device.hasObject(subject)) {
+                var lastGesture = "none"
+                repeat(5) { attempt ->
+                    val before = device.findObject(subject)?.visibleBounds
+                    if (before != null && !before.isEmpty) {
                         val web = if (id == 2L) device.findObject(By.clazz("android.webkit.WebView")) else null
-                        val scroll = device.findObject(By.scrollable(true))
-                        val bounds = web?.visibleBounds ?: scroll?.visibleBounds
+                        val scroll = device.findObjects(By.scrollable(true)).maxByOrNull {
+                            it.visibleBounds.width() * it.visibleBounds.height()
+                        }
+                        val bounds = web?.visibleBounds?.takeIf { it.height() > 80 } ?: scroll?.visibleBounds
                         val x = bounds?.centerX() ?: device.displayWidth / 2
-                        val top = bounds?.top ?: device.displayHeight / 5
-                        val bottom = bounds?.bottom ?: device.displayHeight * 4 / 5
-                        assertTrue("No reader gesture space", bottom - top > 30)
-                        device.swipe(x, bottom - 10, x, top + 10, 55)
-                        SystemClock.sleep(300)
+                        val barBottom = device.findObject(By.text("邮件详情"))?.visibleBounds?.bottom ?: 0
+                        val actionsTop = device.findObject(By.text("回复"))?.visibleBounds?.top ?: device.displayHeight
+                        val top = maxOf(bounds?.top ?: device.displayHeight / 5, barBottom + 8)
+                        val bottom = minOf(bounds?.bottom ?: device.displayHeight * 4 / 5, actionsTop - 8)
+                        assertTrue("No reader gesture space: $top..$bottom", bottom - top > 50)
+                        lastGesture = "$x,${bottom - 12} to $x,${top + 12}"
+                        // First use UiAutomator, then an independent shell touch injection if no motion.
+                        if (attempt < 3) device.swipe(x, bottom - 12, x, top + 12, 45)
+                        else device.executeShellCommand("input swipe $x ${bottom - 12} $x ${top + 12} 420")
+                        SystemClock.sleep(350)
+                        android.util.Log.i("AploaLayout", "Reader $id attempt $attempt $lastGesture; subject before=$before after=${device.findObject(subject)?.visibleBounds}; scroll=$bounds")
                     }
                 }
                 shot("reader-$id-scrolled")
-                assertFalse("Reader $id header stayed fixed", device.hasObject(subject))
+                val remaining = device.findObject(subject)?.visibleBounds
+                if (remaining != null && !remaining.isEmpty) {
+                    // Accessibility scroll is a diagnostic contrast, not a substitute for touch acceptance.
+                    val node = scrollNode(inst.uiAutomation.rootInActiveWindow)
+                    val acted = node?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) ?: false
+                    SystemClock.sleep(500)
+                    android.util.Log.i("AploaLayout", "Reader $id accessibility action=$acted subject after=${device.findObject(subject)?.visibleBounds}")
+                    shot("reader-$id-accessibility")
+                    fail("Reader $id header still visible after touch gestures ($lastGesture); accessibility scroll=$acted")
+                }
                 assertTrue("Static reader app bar disappeared", waitText("邮件详情"))
                 if (id == 1L) assertTrue("Plain body not available after scrolling", waitText("Plain paragraph"))
                 else {

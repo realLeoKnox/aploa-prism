@@ -2,7 +2,7 @@
 
 Kotlin + Jetpack Compose 原生客户端（包名 `com.aploa.prismmail`，应用显示名 **AploaMail**），单 Activity，minSdk 26 / targetSdk 34。0.2.0 起包名即 `com.aploa.prismmail`；0.3.0 将显示名改为 `AploaMail` 并换上 Decode 主题（浅色 Day / 深色 Night）；0.3.1（versionCode 7）加入首次启动引导、冷启动开屏、可折叠搜索、Decode 标题动效与主题设置页。
 
-> Dot Android UX 私有分支验证稿（未发布）。P0：去除固定日常开屏等待，使用账户/会话隔离的 AES-GCM Android Keystore 邮件缓存（最多 20 条记录，每条最多 512 KiB），离线保留已缓存内容，详情标题先显示。P1：统一线性导航图标、搜索提交和退出恢复、收件域标签、详情快捷操作与回复/转发草稿。
+> Dot Android UX 私有分支验证稿（未发布）。P0：去除固定日常开屏等待，使用账户/会话隔离的 AES-GCM Android Keystore 邮件缓存（最多 20 条记录，每条最多 512 KiB），离线保留已缓存内容，详情标题先显示。P1：统一线性导航图标、搜索提交和退出恢复、收件域标签、详情快捷操作与回复/转发草稿。P2 候选：关于页显示版本、构建日期、短提交号及许可状态，标志可手动回看球体；推送诊断显示权限、注册状态和最近接收/同步时间，不显示凭据。
 
 **服务器地址不写进源码与仓库**：默认值在构建期注入——优先级 `PRISM_SERVER` 环境变量 > `-PprismServer=...` 属性 > `local.properties` 里的 `prismServer` > 空字符串。注入值经引号/反斜杠转义后写入 `BuildConfig.DEFAULT_SERVER`。
 - 注入了内嵌地址时，登录页**完全不显示服务器地址输入框**（仅账号、密码与登录按钮，内部直接使用 `BuildConfig.DEFAULT_SERVER`）；抽屉与设置页也不展示内嵌地址。

@@ -27,6 +27,9 @@ class PrismFcmService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
+        val prefs = Prefs(applicationContext)
+        if (prefs.sessionCookie.isEmpty()) return
+        prefs.lastPushReceivedAt = System.currentTimeMillis()
         val title = message.notification?.title ?: message.data["title"] ?: "AploaMail 新邮件"
         val body = message.notification?.body ?: message.data["body"]
             ?: message.data["subject"] ?: ""
@@ -68,11 +71,17 @@ class PrismFcmService : FirebaseMessagingService() {
                         val prefs = Prefs(context.applicationContext)
                         prefs.fcmToken = token
                         CoroutineScope(Dispatchers.IO).launch { Api(prefs).registerDevice(token) }
+                    } else {
+                        val prefs = Prefs(context.applicationContext)
+                        if (prefs.sessionCookie.isNotEmpty()) prefs.pushRegistrationStatus = "FCM token 获取失败"
                     }
                 }
             } catch (_: Exception) {
-                // Firebase not configured (no google-services.json): push disabled, app unaffected.
+                // Firebase not configured: no raw token or private address gets displayed.
+                val prefs = Prefs(context.applicationContext)
+                if (prefs.sessionCookie.isNotEmpty()) prefs.pushRegistrationStatus = "FCM 未配置或不可用"
             }
         }
     }
 }
+

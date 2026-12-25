@@ -102,6 +102,33 @@ class StartupDetailRegressionTest {
                 .putExtra("mail_id", "10")
             ctx.startActivity(direct)
             assertTrue(waitText("Synthetic body 10"))
+            device.pressBack()
+            assertTrue(waitText("收件箱"))
+            val settings = By.descContains("设置")
+            assertTrue(device.wait(Until.hasObject(settings), 12_000))
+            device.findObject(settings).click()
+            fun scrollTo(text: String) {
+                val target = By.textContains(text)
+                repeat(6) {
+                    if (!device.hasObject(target)) device.swipe(device.displayWidth / 2,
+                        device.displayHeight * 4 / 5, device.displayWidth / 2, device.displayHeight / 4, 25)
+                }
+                tap(text)
+            }
+            scrollTo("关于 AploaMail")
+            assertTrue(waitText("构建日期 (UTC)"))
+            assertTrue(waitText("提交："))
+            val logo = By.descContains("点击回看粒子球")
+            assertTrue(device.wait(Until.hasObject(logo), 12_000))
+            device.findObject(logo).click()
+            assertFalse(device.hasObject(By.textContains("Welcome to AploaMail")))
+            device.pressBack()
+            device.pressBack()
+            scrollTo("推送诊断")
+            assertTrue(waitText("通知权限"))
+            assertTrue(waitText("FCM 注册"))
+            assertTrue(waitText("最近应用接收"))
+            assertFalse(device.hasObject(By.textContains("synthetic-session")))
         } finally {
             prefs.clearSession()
             prefs.onboardingDone = false

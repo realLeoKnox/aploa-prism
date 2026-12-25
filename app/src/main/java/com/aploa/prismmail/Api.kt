@@ -44,6 +44,18 @@ class Prefs(context: Context) {
         get() = sp.getString("fcm_token", "") ?: ""
         set(v) = sp.edit().putString("fcm_token", v).apply()
     private val cache = context.getSharedPreferences("mail_cache_v1", Context.MODE_PRIVATE)
+    internal var pushRegistrationStatus: String
+        get() = sp.getString("push_registration_status", "未知") ?: "未知"
+        set(value) { sp.edit().putString("push_registration_status", value).apply() }
+    internal var lastPushReceivedAt: Long
+        get() = sp.getLong("last_push_received_at", 0L)
+        set(value) { sp.edit().putLong("last_push_received_at", value).apply() }
+    internal var lastListSyncAt: Long
+        get() = sp.getLong("last_list_sync_at", 0L)
+        set(value) { sp.edit().putLong("last_list_sync_at", value).apply() }
+    internal var lastListSyncStatus: String
+        get() = sp.getString("last_list_sync_status", "未知") ?: "未知"
+        set(value) { sp.edit().putString("last_list_sync_status", value).apply() }
     internal fun acceptCookie(generation: String, value: String) = synchronized(cacheLock) {
         if (generation == sessionGeneration && value.isNotEmpty()) sessionCookie = value
     }
@@ -51,7 +63,9 @@ class Prefs(context: Context) {
         get() = sp.getString("session_generation", "legacy") ?: "legacy"
     fun clearSession() = synchronized(cacheLock) {
         sp.edit().remove("prism_session")
-            .putString("session_generation", UUID.randomUUID().toString()).apply()
+            .putString("session_generation", UUID.randomUUID().toString())
+            .remove("push_registration_status").remove("last_push_received_at")
+            .remove("last_list_sync_at").remove("last_list_sync_status").apply()
         cache.edit().clear().apply()
     }
 
@@ -294,13 +308,19 @@ class Api(private val prefs: Prefs) {
     /** Best-effort FCM token registration. Backend endpoint may not exist yet (404 ignored). */
     suspend fun registerDevice(token: String): Boolean {
         if (token.isEmpty() || prefs.sessionCookie.isEmpty()) return false
-        return try {
+        val generation = prefs.sessionGeneration
+        val status = try {
             val payload = JSONObject().put("token", token).put("platform", "android")
             val (code, _) = exec(
                 request("/api/devices/register").post(payload.toString().toRequestBody(jsonType)).build()
             )
-            code in 200..299
-        } catch (_: Exception) { false }
+            if (code in 200..299) "已注册" else "注册未成功 (HTTP $code)"
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { "注册失败（连接或配置）" }
+        if (generation == prefs.sessionGeneration && prefs.sessionCookie.isNotEmpty()) {
+            prefs.pushRegistrationStatus = status
+        }
+        return status == "已注册"
     }
 
     suspend fun recipientDomains(): List<DomainNode> {

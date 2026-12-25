@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationManagerCompat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -529,15 +530,23 @@ private fun MailScreen(
                 mails = if (reset) items else (mails + items).distinctBy { it.id }
             }
             lastSync = System.currentTimeMillis()
+            prefs.lastListSyncAt = lastSync
+            prefs.lastListSyncStatus = "成功"
             error = ""
         } catch (e: CancellationException) { throw e }
         catch (e: ApiException) {
             if (generation == loadGeneration) {
                 if (e.code == 401 || e.code == 403) onAuthExpired()
-                else error = e.message ?: "加载失败"
+                else {
+                    error = e.message ?: "加载失败"
+                    prefs.lastListSyncStatus = "失败 (HTTP ${e.code})"
+                }
             }
         } catch (e: Exception) {
-            if (generation == loadGeneration) error = "同步失败，保留已有邮件"
+            if (generation == loadGeneration) {
+                error = "同步失败，保留已有邮件"
+                prefs.lastListSyncStatus = "失败（连接）"
+            }
         } finally {
             if (generation == loadGeneration) { loading = false; refreshing = false }
         }
@@ -1932,6 +1941,64 @@ private fun SettingsScreen(
     onBack: () -> Unit,
 ) {
     val d = LocalDecodeColors.current
+    var about by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf(false) }
+    var diagnostics by remember { mutableStateOf(false) }
+    if (about || diagnostics) {
+        BackHandler {
+            if (preview) preview = false
+            else { about = false; diagnostics = false }
+        }
+        Scaffold(containerColor = d.canvas, topBar = {
+            TopAppBar(title = { Text(if (diagnostics) "推送诊断" else "关于 AploaMail") },
+                navigationIcon = { IconButton(onClick = {
+                    if (preview) preview = false else { about = false; diagnostics = false }
+                }) { LineGlyph("back", "返回", d.textPrimary) } },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = d.canvas))
+        }) { insets ->
+            Column(Modifier.padding(insets).fillMaxSize().padding(20.dp)) {
+                if (diagnostics) {
+                    val ctx = LocalContext.current
+                    var refresh by remember { mutableStateOf(0) }
+                    // Read again after explicit refresh; no token, message, address or identifier is rendered.
+                    val values = remember(refresh) {
+                        listOf(
+                            "通知权限" to if (NotificationManagerCompat.from(ctx).areNotificationsEnabled()) "已允许" else "未允许",
+                            "FCM 注册" to prefs.pushRegistrationStatus,
+                            "最近应用接收" to if (prefs.lastPushReceivedAt > 0L) formatFullDate(Instant.ofEpochMilli(prefs.lastPushReceivedAt).toString()) else "未知",
+                            "最近同步成功" to if (prefs.lastListSyncAt > 0L) formatFullDate(Instant.ofEpochMilli(prefs.lastListSyncAt).toString()) else "未知",
+                            "最近同步结果" to prefs.lastListSyncStatus,
+                        )
+                    }
+                    values.forEach { (label, value) ->
+                        Text(label, color = d.textSecondary)
+                        Text(value, color = d.textPrimary, modifier = Modifier.padding(bottom = 16.dp))
+                    }
+                    Text("后台系统通知可能不经过应用回调；未知不代表未送达。", color = d.textMuted)
+                    TextButton(onClick = { refresh++ }) { Text("刷新诊断") }
+                } else {
+                    Box(Modifier.fillMaxWidth().height(110.dp).clickable { preview = !preview },
+                        contentAlignment = Alignment.Center) {
+                        // Existing packaged Aploa double-ring mark, not a replacement icon.
+                        androidx.compose.foundation.Image(
+                            painter = androidx.compose.ui.res.painterResource(com.aploa.prismmail.R.mipmap.ic_launcher_foreground),
+                            contentDescription = "Aploa 标志；点击回看粒子球",
+                            modifier = Modifier.size(92.dp))
+                    }
+                    Text("AploaMail v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleLarge, color = d.textPrimary)
+                    Text("构建日期 (UTC)：${BuildConfig.BUILD_DATE_UTC}", color = d.textSecondary)
+                    Text("提交：${BuildConfig.BUILD_COMMIT}", color = d.textSecondary)
+                    Text("许可：私有仓库未声明公开许可", color = d.textSecondary)
+                    Text("点击标志回看首次引导", color = d.textMuted)
+                    if (preview) {
+                        GlyphSphere(Modifier.fillMaxWidth().weight(1f), d.accent, LocalDecodeMotion.current)
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Scaffold(
         containerColor = d.canvas,
         topBar = {
@@ -2023,6 +2090,8 @@ private fun SettingsScreen(
             }
 
             Spacer(Modifier.height(30.dp))
+            TextButton(onClick = { about = true }) { Text("关于 AploaMail") }
+            TextButton(onClick = { diagnostics = true }) { Text("推送诊断") }
             HorizontalDivider(color = d.hairline)
             Spacer(Modifier.height(16.dp))
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {

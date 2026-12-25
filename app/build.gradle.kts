@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.time.Instant
 
 plugins {
     id("com.android.application")
@@ -47,6 +48,11 @@ android {
         versionName = "0.3.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "DEFAULT_SERVER", "\"$prismServerEscaped\"")
+        val commit = System.getenv("GITHUB_SHA")?.takeIf { it.matches(Regex("[0-9a-fA-F]{7,40}")) }?.take(8) ?: "unknown"
+        buildConfigField("String", "BUILD_COMMIT", "\"$commit\"")
+        val buildDate = System.getenv("SOURCE_DATE_EPOCH")?.toLongOrNull()
+            ?.let { Instant.ofEpochSecond(it) } ?: Instant.now()
+        buildConfigField("String", "BUILD_DATE_UTC", "\"${buildDate.toString().take(10)}\"")
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

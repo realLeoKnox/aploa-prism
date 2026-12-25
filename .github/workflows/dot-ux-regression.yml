@@ -52,7 +52,15 @@ jobs:
         run: |
           test -e /dev/kvm
           sudo chown "$USER" /dev/kvm
-          echo no | avdmanager create avd -n dot_regression -k "system-images;android-34;google_apis;x86_64"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/dot-avd"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/dot-android"
+          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_USER_HOME"
+          echo no | avdmanager create avd --force -n dot_regression -k "system-images;android-34;google_apis;x86_64" -p "$ANDROID_AVD_HOME/dot_regression.avd"
+          test -f "$ANDROID_AVD_HOME/dot_regression.avd/config.ini"
+          if [ ! -f "$ANDROID_AVD_HOME/dot_regression.ini" ]; then
+            printf "avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n" "$ANDROID_AVD_HOME/dot_regression.avd" > "$ANDROID_AVD_HOME/dot_regression.ini"
+          fi
+          "$ANDROID_HOME/emulator/emulator" -list-avds
           "$ANDROID_HOME/emulator/emulator" -avd dot_regression -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim -no-snapshot > /tmp/emulator.log 2>&1 &
           EMULATOR_PID=$!
           sleep 5

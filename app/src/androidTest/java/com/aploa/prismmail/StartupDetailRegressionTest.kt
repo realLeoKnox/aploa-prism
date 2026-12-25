@@ -87,9 +87,21 @@ class StartupDetailRegressionTest {
                 tap("Synthetic subject $i")
                 assertTrue(waitText("Synthetic body $i"))
                 assertTrue(device.hasObject(target))
+                if (i == 1) {
+                    tap("回复")
+                    assertTrue(waitText("写信"))
+                    assertTrue(waitText("sender1@example.invalid"))
+                    device.pressBack()
+                    assertTrue(waitText("Synthetic body 1"))
+                }
                 device.pressBack()
                 assertTrue(waitText("收件箱"))
             }
+            val direct = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)!!
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("mail_id", "10")
+            ctx.startActivity(direct)
+            assertTrue(waitText("Synthetic body 10"))
         } finally {
             prefs.clearSession()
             prefs.onboardingDone = false

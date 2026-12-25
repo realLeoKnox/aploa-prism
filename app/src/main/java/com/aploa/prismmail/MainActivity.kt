@@ -62,10 +62,13 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
@@ -93,6 +96,18 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
 class MainActivity : ComponentActivity() {
+    private var notificationTarget by mutableStateOf<Pair<Long, Long>?>(null)
+    private var notificationSequence = 0L
+    private fun takeNotification(intent: android.content.Intent?) {
+        intent?.getStringExtra("mail_id")?.toLongOrNull()?.let {
+            notificationTarget = it to ++notificationSequence
+        }
+    }
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        takeNotification(intent)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -101,7 +116,7 @@ class MainActivity : ComponentActivity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
         }
-        val initialMailId = intent?.getStringExtra("mail_id")?.toLongOrNull()
+        takeNotification(intent)
         setContent {
             val prefs = remember { Prefs(applicationContext) }
             var settings by remember { mutableStateOf(AppSettings.load(prefs)) }
@@ -120,7 +135,8 @@ class MainActivity : ComponentActivity() {
             DecodeTheme(dark = dark, style = settings.visualStyle, decodeMotion = settings.decodeFx) {
                 Surface(Modifier.fillMaxSize(), color = LocalDecodeColors.current.canvas) {
                     App(
-                        initialMailId = initialMailId,
+                        notificationTarget = notificationTarget,
+                        onNotificationConsumed = { notificationTarget = null },
                         prefs = prefs,
                         settings = settings,
                         onSettingsChange = { updated ->
@@ -134,7 +150,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private data class Filter(val domain: String? = null, val address: String? = null, val label: String = "全部邮件")
+private data class Filter(val domain: String? = null, val address: String? = null, val label: String = "全部域名")
 private val FOLDERS = listOf(
     "inbox" to "收件箱", "starred" to "星标", "sent" to "已发送",
     "drafts" to "草稿箱", "trash" to "已删除",
@@ -195,7 +211,8 @@ private fun formatFullDate(raw: String): String {
 
 @Composable
 private fun App(
-    initialMailId: Long?,
+    notificationTarget: Pair<Long, Long>?,
+    onNotificationConsumed: () -> Unit,
     prefs: Prefs,
     settings: AppSettings,
     onSettingsChange: (AppSettings) -> Unit,
@@ -204,7 +221,6 @@ private fun App(
     val api = remember { Api(prefs) }
     var onboardingDone by rememberSaveable { mutableStateOf(prefs.onboardingDone) }
     var loggedIn by remember { mutableStateOf(prefs.sessionCookie.isNotEmpty()) }
-    var pendingMailId by rememberSaveable { mutableStateOf(initialMailId) }
     val scope = rememberCoroutineScope()
 
     fun expireSession() {
@@ -232,8 +248,7 @@ private fun App(
     if (!loggedIn) {
         LoginScreen(prefs, api) { loggedIn = true }
     } else {
-        LaunchedEffect(Unit) { pendingMailId = null }
-        MailScreen(prefs, api, pendingMailId, settings, onSettingsChange,
+        MailScreen(prefs, api, notificationTarget, onNotificationConsumed, settings, onSettingsChange,
             onAuthExpired = ::expireSession) {
             scope.launch(start = CoroutineStart.UNDISPATCHED) { api.logout() }
             loggedIn = false
@@ -394,7 +409,8 @@ private fun decodeFieldColors(): TextFieldColors {
 private fun MailScreen(
     prefs: Prefs,
     api: Api,
-    initialMailId: Long?,
+    notificationTarget: Pair<Long, Long>?,
+    onNotificationConsumed: () -> Unit,
     settings: AppSettings,
     onSettingsChange: (AppSettings) -> Unit,
     onAuthExpired: () -> Unit,
@@ -417,8 +433,9 @@ private fun MailScreen(
     var localRevision by remember { mutableStateOf(0L) }
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var detailId by remember { mutableStateOf(initialMailId) }
+    var detailId by remember { mutableStateOf<Long?>(null) }
     var composing by remember { mutableStateOf(false) }
+    var composeDraft by remember { mutableStateOf<ComposeDraft?>(null) }
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
     var menuOpen by remember { mutableStateOf(false) }
@@ -432,10 +449,41 @@ private fun MailScreen(
     var searchFocused by remember { mutableStateOf(false) }
     var searchExpanded by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var lastAnimatedFolder by remember { mutableStateOf<String?>(null) }
     val searchFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    var preSearch by remember { mutableStateOf<SearchAnchor?>(null) }
+    var restoreScroll by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
+    LaunchedEffect(notificationTarget, composing, showSettings) {
+        if (!composing && !showSettings) notificationTarget?.let {
+            drawer.close()
+            detailId = it.first
+            onNotificationConsumed()
+        }
+    }
+
+    fun openSearch() {
+        if (preSearch == null) preSearch = SearchAnchor(folder, filter,
+            listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, mails, total, lastSync)
+        searchExpanded = true
+    }
+    fun submitSearch() {
+        val query = search.trim()
+        if (query != appliedSearch) {
+            appliedSearch = query
+            scope.launch { listState.scrollToItem(0) }
+        }
+        keyboard?.hide()
+    }
     fun collapseSearch() {
+        preSearch?.let {
+            folder = it.folder; filter = it.filter
+            mails = it.items; total = it.total; lastSync = it.lastSync
+            loadedScope = BulkScope(it.folder, "", it.filter.domain, it.filter.address)
+            restoreScroll = it.index to it.offset
+        }
+        preSearch = null
         search = ""
         appliedSearch = ""
         searchExpanded = false
@@ -503,6 +551,13 @@ private fun MailScreen(
         snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
     }
     LaunchedEffect(folder, filter, appliedSearch) { openSwipeId = null; load(true) }
+    LaunchedEffect(restoreScroll, loading, mails.size) {
+        val anchor = restoreScroll ?: return@LaunchedEffect
+        if (!loading) {
+            if (mails.isNotEmpty()) listState.scrollToItem(anchor.first.coerceIn(0, mails.lastIndex), anchor.second)
+            restoreScroll = null
+        }
+    }
     LaunchedEffect(Unit) { refreshDomains() }
 
     // ---------- 批量一键已读 / 一键删除 ----------
@@ -540,16 +595,31 @@ private fun MailScreen(
     fun updateLocal(id: Long, transform: (MailItem) -> MailItem) {
         localRevision++
         mails = mails.map { if (it.id == id) transform(it) else it }
+        preSearch = preSearch?.let { anchor ->
+            anchor.copy(items = anchor.items.map { if (it.id == id) transform(it) else it })
+        }
     }
     fun removeLocal(id: Long) {
         localRevision++
         if (mails.any { it.id == id }) { mails = mails.filter { it.id != id }; total = maxOf(0, total - 1) }
+        preSearch = preSearch?.let { anchor ->
+            if (anchor.items.any { it.id == id }) anchor.copy(items = anchor.items.filter { it.id != id },
+                total = (anchor.total - 1).coerceAtLeast(0)) else anchor
+        }
     }
     fun reinsertLocal(m: MailItem, index: Int) {
         localRevision++
         if (mails.none { it.id == m.id }) {
             mails = mails.toMutableList().apply { add(index.coerceIn(0, size), m) }
             total += 1
+        }
+        preSearch = preSearch?.let { anchor ->
+            val belongs = (anchor.folder == m.folder || anchor.folder == "starred" && m.isStarred) &&
+                (anchor.filter.domain == null || anchor.filter.domain == m.recipientDomain) &&
+                (anchor.filter.address == null || anchor.filter.address == m.recipientAddress)
+            if (belongs && anchor.items.none { it.id == m.id }) anchor.copy(
+                items = (anchor.items + m).sortedByDescending { it.createdAt }, total = anchor.total + 1)
+            else anchor
         }
     }
     fun onSwipeRead(m: MailItem) {
@@ -655,19 +725,25 @@ private fun MailScreen(
         SettingsScreen(prefs, settings, onSettingsChange) { showSettings = false }
         return
     }
-    if (detailId != null) {
-        BackHandler { detailId = null; scope.launch { load(true) } }
-        val id = detailId!!
-        key(id) {
-            DetailScreen(api, id, mails.firstOrNull { it.id == id }, onAuthExpired) {
-                detailId = null; scope.launch { load(true) }
-            }
+    if (composing) {
+        BackHandler { composing = false; composeDraft = null }
+        ComposeScreen(api, composeDraft) { sent ->
+            composing = false; composeDraft = null
+            if (sent) scope.launch { load(true) }
         }
         return
     }
-    if (composing) {
-        BackHandler { composing = false }
-        ComposeScreen(api) { sent -> composing = false; if (sent) scope.launch { load(true) } }
+    if (detailId != null) {
+        BackHandler { detailId = null; scope.launch { load(true); refreshDomains() } }
+        val id = detailId!!
+        key(id) {
+            DetailScreen(api, id, mails.firstOrNull { it.id == id }, onAuthExpired,
+                onCompose = { draft -> composeDraft = draft; composing = true },
+                onUpdate = { updated -> updateLocal(updated.id) { updated } },
+                onDelete = { deleted -> removeLocal(deleted.id); detailId = null
+                    scope.launch { load(true); refreshDomains() } },
+                onBack = { detailId = null; scope.launch { load(true); refreshDomains() } })
+        }
         return
     }
     // Back closes the drawer first; on the root list it asks before exiting
@@ -819,13 +895,13 @@ private fun MailScreen(
                     }
                     item {
                         Spacer(Modifier.height(18.dp))
-                        Text("按收件域分类 · DOMAINS",
+                        Text("收件域 · DOMAINS（未读 / 总数）",
                             style = monoTracking(10, FontWeight.Medium, d.textMuted),
                             modifier = Modifier.padding(start = 12.dp, bottom = 6.dp))
                         val allShape = RoundedCornerShape(12.dp)
                         val allSelected = filter.domain == null
                         NavigationDrawerItem(
-                            label = { Text("全部邮件", fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium) },
+                            label = { Text("全部域名", fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium) },
                             icon = { ToneGlyph("✳", d.toneOf(ToneKind.LEMON)) },
                             selected = allSelected,
                             shape = allShape,
@@ -949,6 +1025,8 @@ private fun MailScreen(
                                     size = 20.dp,
                                 )
                                 Spacer(Modifier.width(8.dp))
+                                val animateFolder = folder != lastAnimatedFolder && LocalDecodeMotion.current
+                                LaunchedEffect(folder) { delay(380); lastAnimatedFolder = folder }
                                 DecodeText(
                                     text = FOLDERS.firstOrNull { it.first == folder }?.second ?: folder,
                                     style = MaterialTheme.typography.titleLarge.copy(
@@ -957,6 +1035,7 @@ private fun MailScreen(
                                     decodeBg = d.canvas,
                                     durationMs = 360,
                                     maxLines = 1,
+                                    decodeFx = animateFolder,
                                 )
                             }
                             Text(filter.label, style = MaterialTheme.typography.bodySmall,
@@ -966,17 +1045,17 @@ private fun MailScreen(
                     },
                     navigationIcon = {
                         IconButton(onClick = { scope.launch { drawer.open() } }) {
-                            Text("☰", fontSize = 20.sp)
+                            LineGlyph("menu", "打开菜单", d.textPrimary)
                         }
                     },
                     actions = {
-                        TextButton(onClick = { composing = true }) {
+                        TextButton(onClick = { composeDraft = null; composing = true }) {
                             Text("写信", color = d.accentInk, fontWeight = FontWeight.SemiBold)
                         }
                         // 平时只放一个放大镜图标；点击才展开搜索框。
                         IconButton(
-                            onClick = { if (searchExpanded) collapseSearch() else searchExpanded = true },
-                            modifier = Modifier.size(40.dp),
+                            onClick = { if (searchExpanded) collapseSearch() else openSearch() },
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Box(
                                 Modifier.size(34.dp).clip(CircleShape)
@@ -985,17 +1064,17 @@ private fun MailScreen(
                                         else Color.Transparent),
                                 Alignment.Center,
                             ) {
-                                Text("🔍", fontSize = 15.sp)
+                                LineGlyph("search", "搜索", d.textPrimary)
                             }
                         }
                         IconButton(
                             onClick = { showSettings = true },
-                            modifier = Modifier.size(40.dp),
+                            modifier = Modifier.size(48.dp),
                         ) {
-                            Text("⚙", fontSize = 19.sp)
+                            LineGlyph("settings", "设置", d.textPrimary)
                         }
                         Box {
-                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(48.dp)) {
                                 Text("⋮", fontSize = 20.sp)
                             }
                             DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -1064,10 +1143,10 @@ private fun MailScreen(
                             singleLine = true,
                             shape = RoundedCornerShape(28.dp),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = {
-                                appliedSearch = search
-                                keyboard?.hide()
-                            }),
+                            keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
+                            trailingIcon = {
+                                IconButton(onClick = { submitSearch() }) { LineGlyph("search", "提交搜索", d.accentInk) }
+                            },
                             colors = TextFieldDefaults.colors(
                                 focusedContainerColor = d.accentSoft,
                                 unfocusedContainerColor = d.card,
@@ -1091,16 +1170,6 @@ private fun MailScreen(
                                 ),
                         )
                         Spacer(Modifier.width(8.dp))
-                        FilledTonalButton(
-                            onClick = { appliedSearch = search; keyboard?.hide() },
-                            shape = RoundedCornerShape(28.dp),
-                            colors = ButtonDefaults.filledTonalButtonColors(
-                                containerColor = d.btnPrimaryBg,
-                                contentColor = d.btnPrimaryText,
-                                disabledContainerColor = d.bgActive,
-                                disabledContentColor = d.textMuted,
-                            ),
-                        ) { Text("搜", fontWeight = FontWeight.SemiBold) }
                         TextButton(onClick = { collapseSearch() }) {
                             Text("✕", fontSize = 16.sp, color = d.textSecondary)
                         }
@@ -1190,6 +1259,38 @@ private fun MailScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+private data class SearchAnchor(
+    val folder: String, val filter: Filter, val index: Int, val offset: Int,
+    val items: List<MailItem>, val total: Int, val lastSync: Long,
+)
+
+@Composable
+private fun LineGlyph(kind: String, description: String, color: Color) {
+    Canvas(Modifier.size(24.dp).semantics { contentDescription = description }) {
+        val u = size.width / 24f
+        val stroke = 1.8f * u
+        fun pt(x: Float, y: Float) = Offset(x * u, y * u)
+        fun line(x: Float, y: Float, ex: Float, ey: Float) = drawLine(color, pt(x,y), pt(ex,ey), stroke)
+        when (kind) {
+            "search" -> {
+                drawCircle(color, 6f * u, pt(10f,10f), style = Stroke(stroke))
+                line(14.5f,14.5f,20f,20f)
+            }
+            "settings" -> {
+                drawCircle(color, 6f * u, pt(12f,12f), style = Stroke(stroke))
+                drawCircle(color, 2f * u, pt(12f,12f), style = Stroke(stroke))
+                for (i in 0 until 8) {
+                    val a = i * Math.PI / 4
+                    val x = kotlin.math.cos(a).toFloat(); val y = kotlin.math.sin(a).toFloat()
+                    line(12 + x * 6,12 + y * 6,12 + x * 9,12 + y * 9)
+                }
+            }
+            "menu" -> for (y in listOf(6f,12f,18f)) line(4f,y,20f,y)
+            "back" -> { line(20f,12f,4f,12f); line(4f,12f,11f,5f); line(4f,12f,11f,19f) }
         }
     }
 }
@@ -1416,7 +1517,7 @@ private fun MailRow(m: MailItem, onClick: () -> Unit) {
                     style = monoTracking(
                         11,
                         if (m.isRead) FontWeight.Normal else FontWeight.SemiBold,
-                        if (m.isRead) d.textMuted else d.accentInk,
+                        if (m.isRead) d.textSecondary else d.accentInk,
                     ))
             }
             Spacer(Modifier.height(2.dp))
@@ -1429,7 +1530,7 @@ private fun MailRow(m: MailItem, onClick: () -> Unit) {
             if (sub.isNotEmpty()) {
                 Spacer(Modifier.height(2.dp))
                 Text(sub, style = MaterialTheme.typography.bodySmall,
-                    color = d.textMuted,
+                    color = d.textSecondary,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -1438,21 +1539,51 @@ private fun MailRow(m: MailItem, onClick: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DetailScreen(api: Api, id: Long, summary: MailItem?, onAuthExpired: () -> Unit, onBack: () -> Unit) {
+private fun DetailScreen(
+    api: Api, id: Long, summary: MailItem?, onAuthExpired: () -> Unit,
+    onCompose: (ComposeDraft) -> Unit, onUpdate: (MailItem) -> Unit,
+    onDelete: (MailItem) -> Unit, onBack: () -> Unit,
+) {
     val d = LocalDecodeColors.current
     var detail by remember(id) { mutableStateOf<MailDetail?>(null) }
     var error by remember(id) { mutableStateOf("") }
     var retry by remember(id) { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
+    var actionBusy by remember(id) { mutableStateOf(false) }
+    var actionError by remember(id) { mutableStateOf("") }
+    var confirmDelete by remember(id) { mutableStateOf(false) }
     LaunchedEffect(id, retry) {
         error = ""
         if (detail == null) detail = api.cachedDetail(id)
-        try { detail = api.mailDetail(id) }
+        try {
+            val fresh = api.mailDetail(id)
+            detail = fresh
+            onUpdate(fresh.item)
+        }
         catch (e: CancellationException) { throw e }
         catch (e: ApiException) {
             if (e.code == 401 || e.code == 403) onAuthExpired()
             else error = "正文加载失败"
         }
         catch (_: Exception) { error = "离线或同步失败" }
+    }
+    val actionItem = detail?.item ?: summary
+    if (confirmDelete && actionItem != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(if (actionItem.folder == "trash") "彻底删除邮件？" else "删除邮件？") },
+            text = { Text(if (actionItem.folder == "trash") "此操作无法撤销。" else "邮件将移至已删除。") },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
+            confirmButton = { TextButton(onClick = {
+                confirmDelete = false; actionBusy = true; actionError = ""
+                scope.launch {
+                    try { api.deleteMail(id); onDelete(actionItem) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { actionError = "删除失败，请重试" }
+                    finally { actionBusy = false }
+                }
+            }) { Text("删除", color = d.rose) } }
+        )
     }
     Scaffold(
         containerColor = d.reader,
@@ -1468,24 +1599,59 @@ private fun DetailScreen(api: Api, id: Long, summary: MailItem?, onAuthExpired: 
                     fontWeight = FontWeight(650)), color = d.textPrimary, decodeBg = d.reader,
                     durationMs = 320, maxLines = 1) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Text("‹", fontSize = 26.sp) }
+                    IconButton(onClick = onBack) { LineGlyph("back", "返回", d.textPrimary) }
                 },
             )
+        },
+        bottomBar = {
+            Surface(color = d.reader, tonalElevation = 2.dp) {
+                Column(Modifier.navigationBarsPadding()) {
+                    if (actionError.isNotEmpty()) Text(actionError, color = d.rose,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                    HorizontalDivider(color = d.hairline)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        val mail = detail
+                        TextButton(enabled = !actionBusy && mail != null && parseSender(mail.item.sender).second.contains("@"),
+                            onClick = { mail?.let { onCompose(draftFor(it, false)) } }) { Text("回复") }
+                        TextButton(enabled = !actionBusy && mail != null,
+                            onClick = { mail?.let { onCompose(draftFor(it, true)) } }) { Text("转发") }
+                        TextButton(enabled = !actionBusy && detail != null, onClick = {
+                            val current = actionItem ?: return@TextButton
+                            actionBusy = true; actionError = ""
+                            scope.launch {
+                                try {
+                                    api.setStarred(id, !current.isStarred)
+                                    val updated = current.copy(isStarred = !current.isStarred)
+                                    detail = detail?.copy(item = updated)
+                                    onUpdate(updated)
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { actionError = "星标操作失败，请重试" }
+                                finally { actionBusy = false }
+                            }
+                        }) { Text(if (actionItem?.isStarred == true) "取消星标" else "星标") }
+                        TextButton(enabled = !actionBusy && actionItem != null,
+                            onClick = { confirmDelete = true }) { Text("删除", color = d.rose) }
+                    }
+                }
+            }
         },
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             val initialSummary = remember(id) { summary }
             val item = initialSummary ?: detail?.item
+            var expandSubject by remember(id) { mutableStateOf(false) }
             if (item != null) {
                     val (name, addr) = parseSender(item.sender)
                     val tone = d.toneOf(domainTone(item.recipientDomain.ifEmpty { item.sender }))
                     Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
                         Text(
                             text = item.subject.ifEmpty { "(无主题)" },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().clickable { expandSubject = !expandSubject },
                             style = MaterialTheme.typography.titleLarge.copy(
                                 fontWeight = FontWeight(650)),
                             color = d.textPrimary,
+                            maxLines = if (expandSubject) 8 else 3,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         Spacer(Modifier.height(14.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1648,21 +1814,37 @@ private fun ShimmerBlock(d: DecodeColors, progress: () -> Float, modifier: Modif
     )
 }
 
+private data class ComposeDraft(val mailboxId: Long, val recipient: String, val subject: String, val body: String)
+
+private fun draftFor(mail: MailDetail, forward: Boolean): ComposeDraft {
+    val item = mail.item
+    val prefix = if (forward) "Fwd: " else "Re: "
+    val subject = if (item.subject.startsWith(prefix.trim(), ignoreCase = true)) item.subject else prefix + item.subject
+    val original = mail.bodyText.ifBlank {
+        android.text.Html.fromHtml(mail.bodyHtml, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
+    }
+    val quote = "\n\n----- 原邮件 -----\n发件人：${item.sender}\n主题：${item.subject}\n\n$original"
+    return ComposeDraft(item.mailboxId, if (forward) "" else parseSender(item.sender).second, subject, quote)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ComposeScreen(api: Api, onDone: (sent: Boolean) -> Unit) {
+private fun ComposeScreen(api: Api, draft: ComposeDraft? = null, onDone: (sent: Boolean) -> Unit) {
     val d = LocalDecodeColors.current
     val scope = rememberCoroutineScope()
     var mailboxes by remember { mutableStateOf<List<Mailbox>>(emptyList()) }
     var from by remember { mutableStateOf<Mailbox?>(null) }
     var menuOpen by remember { mutableStateOf(false) }
-    var to by remember { mutableStateOf("") }
-    var subject by remember { mutableStateOf("") }
-    var body by remember { mutableStateOf("") }
+    var to by remember { mutableStateOf(draft?.recipient.orEmpty()) }
+    var subject by remember { mutableStateOf(draft?.subject.orEmpty()) }
+    var body by remember { mutableStateOf(draft?.body.orEmpty()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
-        try { mailboxes = api.mailboxes(); from = mailboxes.firstOrNull() }
+        try {
+            mailboxes = api.mailboxes()
+            from = if (draft == null) mailboxes.firstOrNull() else mailboxes.firstOrNull { it.id == draft.mailboxId }
+        }
         catch (e: Exception) { error = e.message ?: "加载发件邮箱失败" }
     }
     Scaffold(
@@ -1678,7 +1860,7 @@ private fun ComposeScreen(api: Api, onDone: (sent: Boolean) -> Unit) {
                 title = { Text("写信", style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight(650)) },
                 navigationIcon = {
-                    IconButton(onClick = { onDone(false) }) { Text("‹", fontSize = 26.sp) }
+                    IconButton(onClick = { onDone(false) }) { LineGlyph("back", "返回", d.textPrimary) }
                 },
                 actions = {
                     TextButton(
@@ -1707,7 +1889,7 @@ private fun ComposeScreen(api: Api, onDone: (sent: Boolean) -> Unit) {
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = d.textPrimary),
                     border = BorderStroke(1.dp, d.hairline),
                     modifier = Modifier.fillMaxWidth()) {
-                    Text("发件人：${from?.address ?: "加载中…"}",
+                    Text("发件人：${from?.address ?: if (mailboxes.isEmpty()) "加载中…" else "请选择"}",
                         style = monoTracking(12, FontWeight.Medium, d.textPrimary))
                 }
                 DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -1762,7 +1944,7 @@ private fun SettingsScreen(
                 title = { Text("设置", style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight(650)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Text("‹", fontSize = 26.sp) }
+                    IconButton(onClick = onBack) { LineGlyph("back", "返回", d.textPrimary) }
                 },
             )
         },

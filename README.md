@@ -2,18 +2,20 @@
 
 Kotlin + Jetpack Compose 原生客户端（包名 `com.aploa.prismmail`，应用显示名 **AploaMail**），单 Activity，minSdk 26 / targetSdk 34。0.2.0 起包名即 `com.aploa.prismmail`；0.3.0 将显示名改为 `AploaMail` 并换上 Decode 主题（浅色 Day / 深色 Night）；0.3.1（versionCode 7）加入首次启动引导、冷启动开屏、可折叠搜索、Decode 标题动效与主题设置页。
 
+> Dot Android UX 私有分支验证稿（未发布）。P0：去除固定日常开屏等待，使用账户/会话隔离的 AES-GCM Android Keystore 邮件缓存（最多 20 条记录，每条最多 512 KiB），离线保留已缓存内容，详情标题先显示。P1：统一线性导航图标、搜索提交和退出恢复、收件域标签、详情快捷操作与回复/转发草稿。
+
 **服务器地址不写进源码与仓库**：默认值在构建期注入——优先级 `PRISM_SERVER` 环境变量 > `-PprismServer=...` 属性 > `local.properties` 里的 `prismServer` > 空字符串。注入值经引号/反斜杠转义后写入 `BuildConfig.DEFAULT_SERVER`。
 - 注入了内嵌地址时，登录页**完全不显示服务器地址输入框**（仅账号、密码与登录按钮，内部直接使用 `BuildConfig.DEFAULT_SERVER`）；抽屉与设置页也不展示内嵌地址。
 - 未注入（空包）时，登录页才显示手动服务器地址输入框作为兜底，设置页底部显示手填的当前连接。
 
 ## 功能
 - 首次启动引导（仅一次）：SharedPreferences `onboarding_done`（默认 false）。极简全屏引导页：顶部原生 Compose `Canvas` 绘制的缓慢旋转 3D 电光蓝字符球（移植自 `DecodeField.vue` `mode="sphere"`，golden spiral 340 点、`@#*{}<>/+=●▲` 与圆点、深度 alpha 与缩放），标题 `Welcome to AploaMail` 用 `DecodeText` 逐字解码落定，底部「开始使用」按钮持久化 `onboarding_done = true` 进入日常流程。
-- 日常冷启动开屏：已完成引导后的冷启动显示约 480ms 的 `AploaMail` 开屏（Decode 风格短促解码落定，经典风格轻柔淡入），随后约 180ms 淡出进入列表/登录页；会话校验在开屏底下并行进行，不拖慢启动。
+- 日常冷启动：系统开屏后直接进入登录或缓存列表；后台独立校验会话与网络同步，不播放固定品牌页。系统启动阶段无法读取应用主题偏好，使用中性底色，真机白闪仍需复测。
 - 登录：`POST /api/auth/login`，保存 `prism_session` cookie（SharedPreferences），启动时 `GET /api/auth/me` 校验会话；请求带 `X-Requested-With: prismmail`（后端据此允许 mark_read/force_sync）。
 - 域分类抽屉：`GET /api/recipient-domains` 域→原始收件地址树（计数/未读），点选后以 `recipient_domain` / `recipient_address` 过滤；另含文件夹（收件箱/星标/已发送/草稿箱/已删除）、底部「⚙ 设置」入口与退出登录。展开域的收件人列表带 `AnimatedVisibility` 展开/收起动画。
 - 邮件列表：`GET /api/mails?folder&limit&offset&search&recipient_*`，分页（滚动到底/加载更多）+ 下拉刷新。顶部有等宽状态信息条（未读 · 域数 · 同步状态）；Decode 风格显示 1dp 细刻度线，简约经典风格改为普通细分割线。
-- 搜索：顶栏平时只放一个 🔍 放大镜图标（与 ⚙ 设置图标）；点击 🔍 用 `AnimatedVisibility` 平滑展开搜索输入框并自动聚焦（`FocusRequester`），输入后点「搜」或键盘搜索键应用（`search` 参数：主题/发件人/收件人/预览/正文）；点 ✕ 或返回键清空并收起。收起后已应用的搜索仍生效，可再次点 🔍 重新展开。
-- 邮件详情：`GET /api/mails/{id}`，标题用 `DecodeText`（切换邮件时先在原位闪出电光蓝等宽字符 `#*{}<>/=+@[]`，再从左到右逐字落回真实标题，约 460ms，零布局重排；非 Decode 风格或关闭动效时改为平滑淡入）；正文加载期间显示克制的 Decode 风格渐变细条骨架（卡片底色 + 电光蓝 soft 扫光），避免白闪。HTML 用 WebView 渲染（禁用 JavaScript、禁文件/内容访问、禁 DOM storage、拦截跳转），无 HTML 时显示纯文本；附件仅列名称（下载未做）。
+- 搜索：顶栏平时只放一个 🔍 放大镜图标（与 ⚙ 设置图标）；点击 🔍 用 `AnimatedVisibility` 平滑展开搜索输入框并自动聚焦（`FocusRequester`），输入后点文本框尾部放大镜或键盘搜索键应用（`search` 参数：主题/发件人/收件人/预览/正文）；点 ✕ 或返回键清空并收起。退出搜索时还原原文件夹、收件域和滚动位置；旧查询响应不会覆盖新查询。
+- 邮件详情：`GET /api/mails/{id}`，详情立即复用列表摘要填充主题、发件人及时间，正文独立加载；标题本身不被动画遮挡，装饰性顶部标题保留短 Decode 动效。HTML 用 WebView 渲染（禁用 JavaScript、禁文件/内容访问、禁 DOM storage、拦截跳转），无 HTML 时显示纯文本；附件仅列名称（下载未做）。
 - 写信：发件邮箱来自 `GET /api/mailboxes/grouped`，发送 `POST /api/mails {mailbox_id, recipient, subject, body_text}`。
 - 一键已读 / 一键删除：列表顶部 ⋮ 菜单（当前文件夹+域筛选范围）；搜索状态下搜索框下方另有关键词批量入口（`search` 叠加当前文件夹/域筛选）。确认框先同参数 `dry_run:true` 拿 `matched_count` 显示封数（已读为未读数、删除为总数，`permanent` 标明删除语义），确认后去掉 `dry_run` 执行 `POST /api/mails/bulk-read|bulk-delete {folder,search,recipient_domain,recipient_address}`，路径集中在 `Api.kt` 的 `ApiPaths`。
 - 左滑操作：邮件行左滑露出已读/星标/删除（`PATCH/DELETE /api/mails/{id}`，乐观更新、失败回滚；开合带 spring 弹性回弹，打开态 1.5dp 强调色描边）；删除带 Snackbar 撤销（PATCH folder 回原文件夹）；已删除文件夹里左滑删除是彻底删除、先弹确认。
@@ -59,10 +61,11 @@ GitHub Actions：`.github/workflows/build-apk.yml` 在 push 到 `main` 或手动
 ## 未验证 / 已知限制
 - 未在真机/模拟器运行验证（构建机无设备）；登录、列表、WebView 渲染、FCM 均未实测。
 - 会话 cookie 明文存 SharedPreferences（MVP 取舍，正式版应改 EncryptedSharedPreferences/Keystore）；`allowBackup=false`。
-- 附件下载、回复/转发、发件身份（identity_id）选择未做。
+- 附件下载、回复全部及发件身份（identity_id）选择未做；普通回复/转发预填可编辑草稿（转发 HTML 转纯文本，不自动发送或附带附件）。
 - 服务器地址仅支持 https（`usesCleartextTraffic=false`），本地 http 调试需改 Manifest。
 
 ## 仓库说明
 - `app/google-services.json` 不进仓库（.gitignore 覆盖），克隆后自备：Firebase Console 下载后放到 `app/` 下。
 - 图标为 40 张 Aploa 官方日/夜 PNG（`res/mipmap-{mdpi..xxxhdpi}/` 与 `res/mipmap-night-*/`，各含 `ic_launcher` / `ic_launcher_round` / `ic_launcher_foreground` / `ic_launcher_monochrome`），自适应图标在 `res/mipmap-anydpi-v26/` 引用；无矢量占位图。
 - `gradle/wrapper/gradle-wrapper.jar` 未随仓库提交；GitHub Actions 用 `gradle/actions/setup-gradle@v4` 兜底，本地首次构建请先运行 `gradle wrapper`（或直接用系统 Gradle 8.7）。
+

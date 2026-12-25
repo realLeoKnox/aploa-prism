@@ -18,10 +18,10 @@ class Prefs(context: Context) {
     private val sp: SharedPreferences =
         context.getSharedPreferences("prism", Context.MODE_PRIVATE)
     var server: String
-        // Blank stored value (e.g. from an old install) falls back to the
-        // embedded default so the login field is always prefilled.
-        get() = sp.getString("server", DEFAULT_SERVER)?.takeIf { it.isNotBlank() }
-            ?: DEFAULT_SERVER
+        // 构建期注入了内嵌地址时始终使用内嵌地址（用户不可见、不可改）；
+        // 仅在未注入（开源空包）时才读取/保存用户手填的地址。
+        get() = if (DEFAULT_SERVER.isNotBlank()) DEFAULT_SERVER
+                else sp.getString("server", "")?.trim()?.trimEnd('/') ?: ""
         set(v) = sp.edit().putString("server", v.trim().trimEnd('/')).apply()
     var username: String
         get() = sp.getString("username", "") ?: ""
@@ -34,7 +34,47 @@ class Prefs(context: Context) {
         get() = sp.getString("fcm_token", "") ?: ""
         set(v) = sp.edit().putString("fcm_token", v).apply()
     fun clearSession() = sp.edit().remove("prism_session").apply()
-    companion object { const val DEFAULT_SERVER = "https://your-prism-server.example" }
+    /** 首次启动引导只展示一次（默认 false）。 */
+    var onboardingDone: Boolean
+        get() = sp.getBoolean("onboarding_done", false)
+        set(v) = sp.edit().putBoolean("onboarding_done", v).apply()
+    /** 外观模式：system / light / dark。 */
+    var appearanceKey: String
+        get() = sp.getString("appearance_mode", "system") ?: "system"
+        set(v) = sp.edit().putString("appearance_mode", v).apply()
+    /** 视觉风格：decode / classic。 */
+    var visualStyleKey: String
+        get() = sp.getString("visual_style", "decode") ?: "decode"
+        set(v) = sp.edit().putString("visual_style", v).apply()
+    /** Decode 解码动效开关（默认开启）。 */
+    var decodeFx: Boolean
+        get() = sp.getBoolean("decode_fx", true)
+        set(v) = sp.edit().putBoolean("decode_fx", v).apply()
+    companion object {
+        /** 构建期注入（PRISM_SERVER / -PprismServer / local.properties 的 prismServer），默认空串由用户手填。 */
+        val DEFAULT_SERVER: String = BuildConfig.DEFAULT_SERVER
+    }
+}
+
+/** 0.3.1 起可持久化的主题设置（即时生效）：外观模式 / 视觉风格 / 解码动效开关。 */
+data class AppSettings(
+    val appearance: AppearanceMode = AppearanceMode.SYSTEM,
+    val visualStyle: VisualStyle = VisualStyle.DECODE,
+    val decodeFx: Boolean = true,
+) {
+    fun save(prefs: Prefs) {
+        prefs.appearanceKey = appearance.key
+        prefs.visualStyleKey = visualStyle.key
+        prefs.decodeFx = decodeFx
+    }
+
+    companion object {
+        fun load(prefs: Prefs) = AppSettings(
+            appearance = AppearanceMode.fromKey(prefs.appearanceKey),
+            visualStyle = VisualStyle.fromKey(prefs.visualStyleKey),
+            decodeFx = prefs.decodeFx,
+        )
+    }
 }
 
 data class MailItem(

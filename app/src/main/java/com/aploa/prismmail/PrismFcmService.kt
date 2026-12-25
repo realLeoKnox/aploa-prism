@@ -27,7 +27,7 @@ class PrismFcmService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        val title = message.notification?.title ?: message.data["title"] ?: "PrismMail 新邮件"
+        val title = message.notification?.title ?: message.data["title"] ?: "AploaMail 新邮件"
         val body = message.notification?.body ?: message.data["body"]
             ?: message.data["subject"] ?: ""
         showNotification(title, body, message.data["mail_id"])

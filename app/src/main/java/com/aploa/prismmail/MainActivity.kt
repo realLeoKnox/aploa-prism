@@ -16,11 +16,21 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.*
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,28 +44,44 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import java.time.Instant
@@ -63,31 +89,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
-
-// ---------- Theme (Decode-inspired: neutral grey, ink, electric blue) ----------
-private val LightScheme = lightColorScheme(
-    primary = Color(0xFF1783FF), onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFE3EFFF), onPrimaryContainer = Color(0xFF0A63C9),
-    secondary = Color(0xFF55595F), onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFF2F3F5), onSecondaryContainer = Color(0xFF121212),
-    background = Color(0xFFEAECEF), onBackground = Color(0xFF121212),
-    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF121212),
-    surfaceVariant = Color(0xFFF2F3F5), onSurfaceVariant = Color(0xFF55595F),
-    outline = Color(0xFF8D9390), outlineVariant = Color(0xFFD8DBDE),
-    error = Color(0xFFE5484D),
-)
-private val DarkScheme = darkColorScheme(
-    primary = Color(0xFF1A8BFF), onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFF0A2E52), onPrimaryContainer = Color(0xFF6FB4FF),
-    secondary = Color(0xFFA9ADB3), onSecondary = Color(0xFF121212),
-    secondaryContainer = Color(0xFF222326), onSecondaryContainer = Color(0xFFEEEFF1),
-    background = Color(0xFF101113), onBackground = Color(0xFFEEEFF1),
-    surface = Color(0xFF18191B), onSurface = Color(0xFFEEEFF1),
-    surfaceVariant = Color(0xFF222326), onSurfaceVariant = Color(0xFFA9ADB3),
-    outline = Color(0xFF7B8086), outlineVariant = Color(0xFF2E3034),
-    error = Color(0xFFF06A6E),
-)
-private val Mono = FontFamily.Monospace
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -101,21 +102,39 @@ class MainActivity : ComponentActivity() {
         }
         val initialMailId = intent?.getStringExtra("mail_id")?.toLongOrNull()
         setContent {
-            val dark = isSystemInDarkTheme()
+            val prefs = remember { Prefs(applicationContext) }
+            var settings by remember { mutableStateOf(AppSettings.load(prefs)) }
+            val systemDark = isSystemInDarkTheme()
+            val dark = when (settings.appearance) {
+                AppearanceMode.LIGHT -> false
+                AppearanceMode.DARK -> true
+                AppearanceMode.SYSTEM -> systemDark
+            }
             // Edge-to-edge: transparent bars, icon brightness follows theme.
             SideEffect {
-                val style = if (dark) SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                            else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                val barStyle = if (dark) SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                               else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
-            MaterialTheme(colorScheme = if (dark) DarkScheme else LightScheme) {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    App(initialMailId)
+            DecodeTheme(dark = dark, style = settings.visualStyle, decodeMotion = settings.decodeFx) {
+                Surface(Modifier.fillMaxSize(), color = LocalDecodeColors.current.canvas) {
+                    App(
+                        initialMailId = initialMailId,
+                        prefs = prefs,
+                        settings = settings,
+                        onSettingsChange = { updated ->
+                            settings = updated
+                            updated.save(prefs)
+                        },
+                    )
                 }
             }
         }
     }
 }
+
+private const val SPLASH_HOLD_MS = 480L
+private const val SPLASH_FADE_MS = 180
 
 private data class Filter(val domain: String? = null, val address: String? = null, val label: String = "全部邮件")
 private val FOLDERS = listOf(
@@ -177,10 +196,18 @@ private fun formatFullDate(raw: String): String {
 }
 
 @Composable
-private fun App(initialMailId: Long?) {
+private fun App(
+    initialMailId: Long?,
+    prefs: Prefs,
+    settings: AppSettings,
+    onSettingsChange: (AppSettings) -> Unit,
+) {
     val context = LocalContext.current
-    val prefs = remember { Prefs(context) }
     val api = remember { Api(prefs) }
+    var onboardingDone by rememberSaveable { mutableStateOf(prefs.onboardingDone) }
+    // 冷启动开屏：只在已经完成引导的日常启动时展示一次（不拖慢首次引导）。
+    var splashVisible by rememberSaveable { mutableStateOf(prefs.onboardingDone) }
+    var splashMounted by rememberSaveable { mutableStateOf(prefs.onboardingDone) }
     var loggedIn by remember { mutableStateOf(prefs.sessionCookie.isNotEmpty()) }
     var checking by remember { mutableStateOf(loggedIn) }
     val scope = rememberCoroutineScope()
@@ -193,22 +220,130 @@ private fun App(initialMailId: Long?) {
             checking = false
         }
     }
-    when {
-        checking -> Box(Modifier.fillMaxSize().systemBarsPadding(), Alignment.Center) {
-            CircularProgressIndicator()
+    LaunchedEffect(splashMounted) {
+        if (splashMounted) {
+            delay(SPLASH_HOLD_MS)
+            splashVisible = false
+            delay(SPLASH_FADE_MS + 30L)
+            splashMounted = false
         }
-        !loggedIn -> LoginScreen(prefs, api) {
-            loggedIn = true; PrismFcmService.fetchAndRegister(context)
+    }
+
+    if (!onboardingDone) {
+        OnboardingScreen {
+            prefs.onboardingDone = true
+            onboardingDone = true
         }
-        else -> MailScreen(prefs, api, initialMailId) {
-            scope.launch { api.logout(); loggedIn = false }
+        return
+    }
+
+    val d = LocalDecodeColors.current
+    Box(Modifier.fillMaxSize()) {
+        when {
+            checking -> Box(Modifier.fillMaxSize().systemBarsPadding(), Alignment.Center) {
+                CircularProgressIndicator(color = d.accent, trackColor = d.accentSoft)
+            }
+            !loggedIn -> LoginScreen(prefs, api) {
+                loggedIn = true; PrismFcmService.fetchAndRegister(context)
+            }
+            else -> MailScreen(prefs, api, initialMailId, settings, onSettingsChange) {
+                scope.launch { api.logout(); loggedIn = false }
+            }
+        }
+        if (splashMounted) {
+            AnimatedVisibility(
+                visible = splashVisible,
+                enter = fadeIn(tween(0)),
+                exit = fadeOut(tween(SPLASH_FADE_MS)),
+            ) { SplashScreen() }
+        }
+    }
+}
+
+/** 首次启动引导（仅首启一次）：3D 电光蓝字符球 + DecodeText 标题 + 开始使用。 */
+@Composable
+private fun OnboardingScreen(onStart: () -> Unit) {
+    val d = LocalDecodeColors.current
+    Column(
+        Modifier.fillMaxSize().background(d.canvas).systemBarsPadding()
+            .padding(horizontal = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.height(16.dp))
+        GlyphSphere(
+            modifier = Modifier.fillMaxWidth().weight(1.15f),
+            color = d.accent,
+            animate = LocalDecodeMotion.current,
+        )
+        DecodeText(
+            text = "Welcome to AploaMail",
+            modifier = Modifier.fillMaxWidth(),
+            style = MaterialTheme.typography.headlineMedium.copy(
+                fontWeight = FontWeight(650), letterSpacing = (-0.8).sp),
+            color = d.textPrimary,
+            decodeBg = d.canvas,
+            durationMs = 560,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text("简洁 · 专注的邮件客户端",
+            style = MaterialTheme.typography.bodyMedium, color = d.textSecondary,
+            textAlign = TextAlign.Center)
+        Spacer(Modifier.height(6.dp))
+        Text("v${BuildConfig.VERSION_NAME}",
+            style = monoTracking(11, FontWeight.Medium, d.textMuted))
+        Spacer(Modifier.weight(0.85f))
+        Button(
+            onClick = onStart,
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = d.btnPrimaryBg,
+                contentColor = d.btnPrimaryText,
+            ),
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+        ) { Text("开始使用", fontWeight = FontWeight.SemiBold, fontSize = 16.sp) }
+        Spacer(Modifier.height(26.dp))
+    }
+}
+
+/** 日常冷启动开屏（约 480ms + 180ms 淡出）：Decode 风格解码落定 / 经典风格淡入。 */
+@Composable
+private fun SplashScreen() {
+    val d = LocalDecodeColors.current
+    Box(
+        Modifier.fillMaxSize().background(d.canvas)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent().changes.forEach { it.consume() }
+                    }
+                }
+            },
+        Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)).background(d.accent))
+            Spacer(Modifier.width(10.dp))
+            DecodeText(
+                text = "AploaMail",
+                style = MaterialTheme.typography.headlineLarge.copy(
+                    fontWeight = FontWeight(650), letterSpacing = (-1.2).sp),
+                color = d.textPrimary,
+                decodeBg = d.canvas,
+                durationMs = 420,
+            )
         }
     }
 }
 
 @Composable
 private fun LoginScreen(prefs: Prefs, api: Api, onDone: () -> Unit) {
-    var server by remember { mutableStateOf(prefs.server) }
+    val d = LocalDecodeColors.current
+    // 构建期注入了内嵌地址：完全隐藏地址输入框、内部直接使用 BuildConfig.DEFAULT_SERVER；
+    // 仅当 DEFAULT_SERVER 为空（未注入的开源空包）时才显示手动地址框兜底。
+    val embeddedServer = Prefs.DEFAULT_SERVER
+    val hasEmbedded = embeddedServer.isNotBlank()
+    var server by remember { mutableStateOf(if (hasEmbedded) embeddedServer else prefs.server) }
     var username by remember { mutableStateOf(prefs.username) }
     var password by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -219,46 +354,101 @@ private fun LoginScreen(prefs: Prefs, api: Api, onDone: () -> Unit) {
             .padding(horizontal = 28.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text("AploaMail", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(14.dp).clip(RoundedCornerShape(4.dp)).background(d.accent)
+            )
+            Spacer(Modifier.width(10.dp))
+            Text("AploaMail",
+                style = MaterialTheme.typography.headlineLarge.copy(
+                    fontWeight = FontWeight(650), letterSpacing = (-1.2).sp),
+                color = d.textPrimary)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(if (hasEmbedded) "登录你的 AploaMail 账号" else "登录你的 AploaMail 服务器",
+            color = d.textSecondary)
         Spacer(Modifier.height(4.dp))
-        Text("PRISM-MAIL / DECODE", fontFamily = Mono, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
-        Text("登录你的 prism-mail 服务器", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(32.dp))
-        OutlinedTextField(server, { server = it }, label = { Text("服务器地址") },
-            singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(14.dp))
+        Text(if (d.mono) "DECODE · v${BuildConfig.VERSION_NAME}" else "v${BuildConfig.VERSION_NAME}",
+            style = monoTracking(10, FontWeight.Medium, d.textMuted))
+        Spacer(Modifier.height(30.dp))
+        if (!hasEmbedded) {
+            OutlinedTextField(server, { server = it }, label = { Text("服务器地址") },
+                placeholder = { Text("https://mail.example.com", style = monoTracking(13, FontWeight.Normal, d.textFaint)) },
+                singleLine = true, shape = RoundedCornerShape(12.dp),
+                colors = decodeFieldColors(), modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(12.dp))
+        }
         OutlinedTextField(username, { username = it }, label = { Text("账号") },
-            singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(14.dp))
+            singleLine = true, shape = RoundedCornerShape(12.dp),
+            colors = decodeFieldColors(), modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(12.dp))
         OutlinedTextField(password, { password = it }, label = { Text("密码") },
-            singleLine = true, shape = RoundedCornerShape(14.dp),
+            singleLine = true, shape = RoundedCornerShape(12.dp),
             visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth())
+            colors = decodeFieldColors(), modifier = Modifier.fillMaxWidth())
         if (error.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
-            Text(error, color = MaterialTheme.colorScheme.error)
+            Text(error, color = d.rose)
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(22.dp))
         Button(
-            enabled = !busy && username.isNotBlank() && password.isNotEmpty(),
-            shape = RoundedCornerShape(14.dp),
+            enabled = !busy && server.isNotBlank() && username.isNotBlank() && password.isNotEmpty(),
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = d.btnPrimaryBg,
+                contentColor = d.btnPrimaryText,
+                disabledContainerColor = d.bgActive,
+                disabledContentColor = d.textMuted,
+            ),
             modifier = Modifier.fillMaxWidth().height(50.dp),
             onClick = {
                 busy = true; error = ""
+                val target = if (hasEmbedded) embeddedServer else server
                 scope.launch {
-                    try { api.login(server, username.trim(), password); onDone() }
+                    try { api.login(target, username.trim(), password); onDone() }
                     catch (e: Exception) { error = e.message ?: "登录失败" }
                     busy = false
                 }
             },
-        ) { Text(if (busy) "登录中…" else "登录") }
+        ) { Text(if (busy) "登录中…" else "登录", fontWeight = FontWeight.SemiBold) }
     }
+}
+
+/** Decode 输入框配色：聚焦态 = 1.5dp 电光蓝描边 + 极轻 soft 底。 */
+@Composable
+private fun decodeFieldColors(): TextFieldColors {
+    val d = LocalDecodeColors.current
+    return OutlinedTextFieldDefaults.colors(
+        focusedTextColor = d.textPrimary,
+        unfocusedTextColor = d.textPrimary,
+        disabledTextColor = d.textMuted,
+        focusedContainerColor = d.accentSoft,
+        unfocusedContainerColor = d.card,
+        disabledContainerColor = d.bgSubtle,
+        cursorColor = d.accent,
+        focusedBorderColor = d.accent,
+        unfocusedBorderColor = d.hairline,
+        disabledBorderColor = d.hairline,
+        errorBorderColor = d.rose,
+        focusedLabelColor = d.accentInk,
+        unfocusedLabelColor = d.textSecondary,
+        disabledLabelColor = d.textMuted,
+        focusedPlaceholderColor = d.textMuted,
+        unfocusedPlaceholderColor = d.textMuted,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: () -> Unit) {
+private fun MailScreen(
+    prefs: Prefs,
+    api: Api,
+    initialMailId: Long?,
+    settings: AppSettings,
+    onSettingsChange: (AppSettings) -> Unit,
+    onLogout: () -> Unit,
+) {
+    val d = LocalDecodeColors.current
     val scope = rememberCoroutineScope()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     var folder by remember { mutableStateOf("inbox") }
@@ -283,6 +473,26 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
     var showExit by remember { mutableStateOf(false) }
     var openSwipeId by remember { mutableStateOf<Long?>(null) }
     var pendingPermanentDelete by remember { mutableStateOf<MailItem?>(null) }
+    var searchFocused by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    val searchFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+
+    fun collapseSearch() {
+        search = ""
+        appliedSearch = ""
+        searchExpanded = false
+    }
+    LaunchedEffect(searchExpanded) {
+        if (searchExpanded) {
+            delay(60)
+            runCatching { searchFocus.requestFocus() }
+            keyboard?.show()
+        } else {
+            keyboard?.hide()
+        }
+    }
 
     suspend fun load(reset: Boolean) {
         if (loading) return
@@ -448,14 +658,19 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
     }
     LaunchedEffect(nearEnd) { if (nearEnd) load(false) }
 
+    if (showSettings) {
+        BackHandler { showSettings = false }
+        SettingsScreen(prefs, settings, onSettingsChange) { showSettings = false }
+        return
+    }
     if (detailId != null) {
         BackHandler { detailId = null; scope.launch { load(true) } }
-        ScreenTransition { DetailScreen(api, detailId!!) { detailId = null; scope.launch { load(true) } } }
+        DetailScreen(api, detailId!!) { detailId = null; scope.launch { load(true) } }
         return
     }
     if (composing) {
         BackHandler { composing = false }
-        ScreenTransition { ComposeScreen(api) { sent -> composing = false; if (sent) scope.launch { load(true) } } }
+        ComposeScreen(api) { sent -> composing = false; if (sent) scope.launch { load(true) } }
         return
     }
     // Back closes the drawer first; on the root list it asks before exiting
@@ -463,6 +678,8 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
     BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
     val activity = LocalContext.current as? Activity
     BackHandler(enabled = !drawer.isOpen) { showExit = true }
+    // 搜索展开时，返回先收起搜索（不直接弹退出确认）。
+    BackHandler(enabled = searchExpanded && !drawer.isOpen) { collapseSearch() }
     if (showExit) {
         AlertDialog(
             onDismissRequest = { showExit = false },
@@ -489,9 +706,10 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                     val preview = bulkPreview
                     when {
                         bulkError.isNotEmpty() ->
-                            Text(bulkError, color = MaterialTheme.colorScheme.error)
+                            Text(bulkError, color = d.rose)
                         preview == null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(18.dp))
+                            CircularProgressIndicator(Modifier.size(18.dp), color = d.accent,
+                                trackColor = d.accentSoft, strokeWidth = 2.dp)
                             Spacer(Modifier.width(8.dp))
                             Text("正在统计封数…")
                         }
@@ -516,7 +734,8 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                         if (bulkBusy) "处理中…"
                         else if (req.action == BulkAction.READ) "全部已读" else "全部删除",
                         color = if (req.action == BulkAction.DELETE)
-                            MaterialTheme.colorScheme.error else Color.Unspecified,
+                            d.rose else d.accentInk,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             },
@@ -535,7 +754,7 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
             text = { Text("「${m.subject.ifEmpty { "(无主题)" }}」将彻底删除，不可恢复。") },
             confirmButton = {
                 TextButton(onClick = { confirmPermanentDelete() }) {
-                    Text("彻底删除", color = MaterialTheme.colorScheme.error)
+                    Text("彻底删除", color = d.rose, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
@@ -549,7 +768,7 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
         drawerContent = {
             ModalDrawerSheet(
                 Modifier.width(310.dp),
-                drawerContainerColor = MaterialTheme.colorScheme.surface,
+                drawerContainerColor = d.sheet,
             ) {
                 LazyColumn(
                     Modifier.fillMaxHeight(),
@@ -560,107 +779,151 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                     ),
                 ) {
                     item {
-                        Text("AploaMail", style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(start = 12.dp))
-                        Text(prefs.username + " @ " + prefs.server.removePrefix("https://"),
-                            style = MaterialTheme.typography.bodySmall, fontFamily = Mono,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 12.dp, top = 2.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 12.dp),
+                        ) {
+                            Box(
+                                Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(d.accent)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("AploaMail", style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight(650), letterSpacing = (-0.5).sp,
+                                color = d.textPrimary)
+                        }
+                        // 不暴露内嵌服务器地址；仅当未注入且用户手填时才显示当前连接。
+                        val manualConn = Prefs.DEFAULT_SERVER.isBlank() && prefs.server.isNotBlank()
+                        Text(
+                            if (manualConn) prefs.username + " @ " + prefs.server.removePrefix("https://")
+                            else prefs.username,
+                            style = monoTracking(11, FontWeight.Normal, d.textMuted),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 12.dp, top = 4.dp))
                         Spacer(Modifier.height(22.dp))
-                        Text("文件夹", style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Text("文件夹 · FOLDERS",
+                            style = monoTracking(10, FontWeight.Medium, d.textMuted),
                             modifier = Modifier.padding(start = 12.dp, bottom = 6.dp))
                     }
                     items(FOLDERS) { (id, name) ->
+                        val shape = RoundedCornerShape(12.dp)
+                        val selected = folder == id
                         NavigationDrawerItem(
-                            modifier = if (folder == id) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier,
-                            label = { Text(name) }, selected = folder == id,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = NavigationDrawerItemDefaults.colors(
-                                selectedContainerColor = Color.Transparent,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                            ),
+                            label = {
+                                Text(name, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
+                            },
+                            icon = {
+                                ToneGlyph(folderSymbol(id), d.toneOf(folderTone(id)))
+                            },
+                            selected = selected,
+                            shape = shape,
+                            modifier = if (selected) Modifier.border(1.5.dp, d.accent, shape) else Modifier,
+                            colors = drawerItemColors(d),
                             onClick = { folder = id; scope.launch { drawer.close() } })
                     }
                     item {
                         Spacer(Modifier.height(18.dp))
-                        Text("按收件域分类", style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        Text("按收件域分类 · DOMAINS",
+                            style = monoTracking(10, FontWeight.Medium, d.textMuted),
                             modifier = Modifier.padding(start = 12.dp, bottom = 6.dp))
+                        val allShape = RoundedCornerShape(12.dp)
+                        val allSelected = filter.domain == null
                         NavigationDrawerItem(
-                            modifier = if (filter.domain == null) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier,
-                            label = { Text("全部邮件") }, selected = filter.domain == null,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = NavigationDrawerItemDefaults.colors(
-                                selectedContainerColor = Color.Transparent,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                            ),
+                            label = { Text("全部邮件", fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium) },
+                            icon = { ToneGlyph("✳", d.toneOf(ToneKind.LEMON)) },
+                            selected = allSelected,
+                            shape = allShape,
+                            modifier = if (allSelected) Modifier.border(1.5.dp, d.accent, allShape) else Modifier,
+                            colors = drawerItemColors(d),
                             onClick = { filter = Filter(); scope.launch { drawer.close() } })
                     }
-                    items(domains) { d ->
-                        var expanded by remember(d.domain) { mutableStateOf(false) }
-                        NavigationDrawerItem(
-                            modifier = if (filter.domain == d.domain && filter.address == null) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier,
-                            label = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(d.domain, maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f))
-                                    if (d.unread > 0) UnreadBadge(d.unread)
-                                    Text("  ${d.count}",
-                                        style = MaterialTheme.typography.bodySmall, fontFamily = Mono,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    items(domains) { dom ->
+                        var expanded by remember(dom.domain) { mutableStateOf(false) }
+                        val domainSelected = filter.domain == dom.domain && filter.address == null
+                        val domainShape = RoundedCornerShape(12.dp)
+                        Column {
+                            NavigationDrawerItem(
+                                label = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(dom.domain, maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontWeight = if (domainSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                            modifier = Modifier.weight(1f))
+                                        if (dom.unread > 0) UnreadBadge(dom.unread)
+                                        Text(" ${dom.count}",
+                                            style = monoTracking(11, FontWeight.Medium, d.textMuted))
+                                    }
+                                },
+                                icon = {
+                                    ToneGlyph(
+                                        dom.domain.take(1).uppercase().ifEmpty { "@" },
+                                        d.toneOf(domainTone(dom.domain)),
+                                    )
+                                },
+                                selected = domainSelected,
+                                shape = domainShape,
+                                modifier = if (domainSelected) Modifier.border(1.5.dp, d.accent, domainShape) else Modifier,
+                                colors = drawerItemColors(d),
+                                onClick = {
+                                    filter = Filter(domain = dom.domain, label = dom.domain)
+                                    expanded = !expanded
+                                },
+                            )
+                            // 域抽屉收件人列表：展开/收起动画。
+                            AnimatedVisibility(
+                                visible = expanded,
+                                enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(140)),
+                                exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(120)),
+                            ) {
+                                Column {
+                                    dom.recipients.forEach { r ->
+                                        val addrSelected = filter.address == r.address
+                                        val addrShape = RoundedCornerShape(12.dp)
+                                        NavigationDrawerItem(
+                                            modifier = Modifier.padding(start = 18.dp).then(
+                                                if (addrSelected) Modifier.border(1.5.dp, d.accent, addrShape)
+                                                else Modifier),
+                                            label = {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(r.address, maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = if (addrSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                        modifier = Modifier.weight(1f))
+                                                    if (r.unread > 0) UnreadBadge(r.unread)
+                                                    Text(" ${r.count}",
+                                                        style = monoTracking(11, FontWeight.Normal, d.textMuted))
+                                                }
+                                            },
+                                            selected = addrSelected,
+                                            shape = addrShape,
+                                            colors = drawerItemColors(d),
+                                            onClick = {
+                                                filter = Filter(dom.domain, r.address, r.address)
+                                                scope.launch { drawer.close() }
+                                            },
+                                        )
+                                    }
                                 }
-                            },
-                            selected = filter.domain == d.domain && filter.address == null,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = NavigationDrawerItemDefaults.colors(
-                                selectedContainerColor = Color.Transparent,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                            ),
-                            onClick = {
-                                filter = Filter(domain = d.domain, label = d.domain)
-                                expanded = !expanded
-                            },
-                        )
-                        AnimatedVisibility(expanded, enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                          Column {
-                            d.recipients.forEach { r ->
-                                NavigationDrawerItem(
-                                    modifier = Modifier.padding(start = 18.dp).then(if (filter.address == r.address) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier),
-                                    label = {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(r.address, maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                modifier = Modifier.weight(1f))
-                                            if (r.unread > 0) UnreadBadge(r.unread)
-                                            Text("  ${r.count}",
-                                                style = MaterialTheme.typography.bodySmall, fontFamily = Mono,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    },
-                                    selected = filter.address == r.address,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = NavigationDrawerItemDefaults.colors(
-                                        selectedContainerColor = Color.Transparent,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    ),
-                                    onClick = {
-                                        filter = Filter(d.domain, r.address, r.address)
-                                        scope.launch { drawer.close() }
-                                    },
-                                )
                             }
-                          }
                         }
                     }
                     item {
                         Spacer(Modifier.height(24.dp))
-                        OutlinedButton(onClick = onLogout, shape = RoundedCornerShape(12.dp),
+                        OutlinedButton(
+                            onClick = { scope.launch { drawer.close(); showSettings = true } },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = d.textPrimary),
+                            border = BorderStroke(1.dp, d.hairline),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("⚙  设置", fontWeight = FontWeight.Medium)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(onClick = onLogout, shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = d.rose),
+                            border = BorderStroke(1.dp, d.rose.copy(alpha = 0.45f)),
                             modifier = Modifier.fillMaxWidth()) {
-                            Text("退出登录")
+                            Text("退出登录", fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -668,23 +931,39 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
         },
     ) {
         Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = d.canvas,
             snackbarHost = {
                 SnackbarHost(snackbarHostState, Modifier.navigationBarsPadding())
             },
             topBar = {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background,
-                        titleContentColor = MaterialTheme.colorScheme.onBackground,
+                        containerColor = d.canvas,
+                        titleContentColor = d.textPrimary,
+                        navigationIconContentColor = d.textPrimary,
+                        actionIconContentColor = d.textPrimary,
                     ),
                     title = {
                         Column {
-                            Text(FOLDERS.firstOrNull { it.first == folder }?.second ?: folder,
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                ToneGlyph(
+                                    folderSymbol(folder),
+                                    d.toneOf(folderTone(folder)),
+                                    size = 20.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                DecodeText(
+                                    text = FOLDERS.firstOrNull { it.first == folder }?.second ?: folder,
+                                    style = MaterialTheme.typography.titleLarge.copy(
+                                        fontWeight = FontWeight(650)),
+                                    color = d.textPrimary,
+                                    decodeBg = d.canvas,
+                                    durationMs = 360,
+                                    maxLines = 1,
+                                )
+                            }
                             Text(filter.label, style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = d.textMuted,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     },
@@ -694,9 +973,32 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                         }
                     },
                     actions = {
-                        TextButton(onClick = { composing = true }) { Text("写信") }
+                        TextButton(onClick = { composing = true }) {
+                            Text("写信", color = d.accentInk, fontWeight = FontWeight.SemiBold)
+                        }
+                        // 平时只放一个放大镜图标；点击才展开搜索框。
+                        IconButton(
+                            onClick = { if (searchExpanded) collapseSearch() else searchExpanded = true },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Box(
+                                Modifier.size(34.dp).clip(CircleShape)
+                                    .background(
+                                        if (searchExpanded || appliedSearch.isNotBlank()) d.accentSoft
+                                        else Color.Transparent),
+                                Alignment.Center,
+                            ) {
+                                Text("🔍", fontSize = 15.sp)
+                            }
+                        }
+                        IconButton(
+                            onClick = { showSettings = true },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Text("⚙", fontSize = 19.sp)
+                        }
                         Box {
-                            IconButton(onClick = { menuOpen = true }) {
+                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(40.dp)) {
                                 Text("⋮", fontSize = 20.sp)
                             }
                             DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -721,38 +1023,92 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
             },
         ) { pad ->
             Column(Modifier.padding(pad).fillMaxSize()) {
+                // ---------- 顶部等宽状态信息条 + 细刻度线 ----------
+                val totalUnread = domains.sumOf { it.unread }
+                val syncLabel = when {
+                    refreshing || loading -> "同步中"
+                    error.isNotEmpty() -> "同步失败"
+                    else -> "已同步"
+                }
+                val syncColor = when {
+                    refreshing || loading -> d.amber
+                    error.isNotEmpty() -> d.rose
+                    else -> d.emerald
+                }
                 Row(
-                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextField(
-                        search, { search = it },
-                        placeholder = { Text("搜索邮件") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(28.dp),
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            focusedIndicatorColor = Color.Transparent,
-                            unfocusedIndicatorColor = Color.Transparent,
-                            disabledIndicatorColor = Color.Transparent,
-                        ),
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    FilledTonalButton(onClick = { appliedSearch = search },
-                        shape = RoundedCornerShape(28.dp)) { Text("搜") }
-                    if (appliedSearch.isNotEmpty()) {
-                        TextButton(onClick = { search = ""; appliedSearch = "" }) { Text("清除") }
+                    Box(Modifier.size(5.dp).clip(CircleShape).background(syncColor))
+                    Spacer(Modifier.width(6.dp))
+                    Text("未读 $totalUnread", style = monoTracking(11, FontWeight.SemiBold, d.textSecondary))
+                    Text("  ·  ", style = monoTracking(11, FontWeight.Normal, d.textFaint))
+                    Text("域 ${domains.size}", style = monoTracking(11, FontWeight.Normal, d.textSecondary))
+                    Text("  ·  ", style = monoTracking(11, FontWeight.Normal, d.textFaint))
+                    Text(syncLabel, style = monoTracking(11, FontWeight.Medium, syncColor))
+                    Spacer(Modifier.weight(1f))
+                    Text("${mails.size}/$total", style = monoTracking(11, FontWeight.Normal, d.textMuted))
+                }
+                if (d.mono) TickRule(d.hairline)
+                else HorizontalDivider(thickness = 1.dp, color = d.hairline)
+                // 搜索框平时收起（顶栏只留 🔍 图标），点击放大镜平滑展开并自动聚焦。
+                AnimatedVisibility(
+                    visible = searchExpanded,
+                    enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(160)),
+                    exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(120)),
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextField(
+                            search, { search = it },
+                            placeholder = { Text("搜索邮件") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(28.dp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = {
+                                appliedSearch = search
+                                keyboard?.hide()
+                            }),
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = d.accentSoft,
+                                unfocusedContainerColor = d.card,
+                                disabledContainerColor = d.card,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                                disabledIndicatorColor = Color.Transparent,
+                                focusedTextColor = d.textPrimary,
+                                unfocusedTextColor = d.textPrimary,
+                                cursorColor = d.accent,
+                                focusedPlaceholderColor = d.textMuted,
+                                unfocusedPlaceholderColor = d.textMuted,
+                            ),
+                            modifier = Modifier.weight(1f)
+                                .focusRequester(searchFocus)
+                                .onFocusChanged { searchFocused = it.isFocused }
+                                .border(
+                                    1.dp,
+                                    if (searchFocused) d.accent else d.hairline,
+                                    RoundedCornerShape(28.dp),
+                                ),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        FilledTonalButton(
+                            onClick = { appliedSearch = search; keyboard?.hide() },
+                            shape = RoundedCornerShape(28.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = d.btnPrimaryBg,
+                                contentColor = d.btnPrimaryText,
+                                disabledContainerColor = d.bgActive,
+                                disabledContentColor = d.textMuted,
+                            ),
+                        ) { Text("搜", fontWeight = FontWeight.SemiBold) }
+                        TextButton(onClick = { collapseSearch() }) {
+                            Text("✕", fontSize = 16.sp, color = d.textSecondary)
+                        }
                     }
                 }
-                // Decode 状态信息条：发丝描边 + 等宽计数 + 刻度线
-                StatusStrip(
-                    unread = domains.sumOf { it.unread },
-                    domainCount = domains.size,
-                    total = total,
-                    syncing = loading || refreshing,
-                )
                 // 搜索状态下的关键词批量入口（范围含当前文件夹与域筛选）。
                 if (appliedSearch.isNotBlank()) {
                     Row(
@@ -761,19 +1117,19 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                     ) {
                         Text("搜索“$appliedSearch”",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = d.textSecondary,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f))
                         TextButton(onClick = { requestBulk(BulkAction.READ) }) {
                             Text("一键已读")
                         }
                         TextButton(onClick = { requestBulk(BulkAction.DELETE) }) {
-                            Text("一键删除", color = MaterialTheme.colorScheme.error)
+                            Text("一键删除", color = d.rose)
                         }
                     }
                 }
                 if (error.isNotEmpty()) {
-                    Text(error, color = MaterialTheme.colorScheme.error,
+                    Text(error, color = d.rose,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
                 }
                 PullToRefreshBox(
@@ -783,7 +1139,8 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                 ) {
                     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                         itemsIndexed(mails, key = { _, m -> m.id }) { index, m ->
-                          StaggerIn(index, m.id, folder, filter, appliedSearch) {
+                            // 入场 stagger 淡入：仅首次出现的前几项错峰，滚回来不重复闪烁。
+                            val entranceAlpha = rememberEntranceAlpha(m.id, index)
                             SwipeMailRow(
                                 m = m,
                                 isOpen = openSwipeId == m.id,
@@ -801,11 +1158,12 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                                 onRead = { onSwipeRead(m) },
                                 onStar = { onSwipeStar(m) },
                                 onDelete = { onSwipeDelete(m) },
+                                rowModifier = Modifier.graphicsLayer { alpha = entranceAlpha() },
                             )
-                          }
                             HorizontalDivider(
-                                Modifier.padding(start = 76.dp),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                Modifier.padding(start = 68.dp),
+                                thickness = 1.dp,
+                                color = d.hairline,
                             )
                         }
                         item {
@@ -816,14 +1174,15 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                                 Alignment.Center,
                             ) {
                                 when {
-                                    loading -> CircularProgressIndicator()
+                                    loading -> CircularProgressIndicator(
+                                        color = d.accent, trackColor = d.accentSoft, strokeWidth = 2.dp)
                                     mails.isEmpty() -> Text("没有邮件，下拉刷新试试",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        color = d.textMuted)
                                     mails.size >= total -> Text("共 $total 封，已全部加载",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        style = monoTracking(11, FontWeight.Normal, d.textMuted))
                                     else -> TextButton(onClick = { scope.launch { load(false) } }) {
-                                        Text("加载更多（${mails.size}/$total）")
+                                        Text("加载更多（${mails.size}/$total）",
+                                            style = monoTracking(12, FontWeight.SemiBold))
                                     }
                                 }
                             }
@@ -835,95 +1194,112 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
     }
 }
 
-
-/** Decode 状态信息条：发丝描边、等宽计数、底部刻度线。 */
+/** 抽屉选中项配色：描边 + 极轻 soft 底，不用大面积填充。 */
 @Composable
-private fun StatusStrip(unread: Int, domainCount: Int, total: Int, syncing: Boolean) {
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
-            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+private fun drawerItemColors(d: DecodeColors): NavigationDrawerItemColors =
+    NavigationDrawerItemDefaults.colors(
+        selectedContainerColor = d.accentSoft,
+        selectedTextColor = d.textPrimary,
+        selectedIconColor = d.accentInk,
+        unselectedContainerColor = Color.Transparent,
+        unselectedTextColor = d.textSecondary,
+        unselectedIconColor = d.textMuted,
+    )
+
+/** Decode 色块符号：文件夹符号 / 域首字母，7dp 圆角（Decode 头像圆角 7–10px）。 */
+@Composable
+private fun ToneGlyph(text: String, tone: ToneColors, size: Dp = 24.dp) {
+    Box(
+        Modifier.size(size).clip(RoundedCornerShape(7.dp)).background(tone.bg),
+        Alignment.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("UNREAD ", fontFamily = Mono, fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("$unread", fontFamily = Mono, fontSize = 11.sp, fontWeight = FontWeight.Bold,
-                color = if (unread > 0) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurface)
-            Text("  ·  DOMAINS $domainCount  ·  TOTAL $total",
-                fontFamily = Mono, fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.weight(1f))
-            if (syncing) BreathingDot()
-            Text(if (syncing) " SYNC" else "IDLE", fontFamily = Mono, fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            text,
+            color = tone.fg,
+            fontSize = if (size >= 24.dp) 12.sp else 10.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Monospace,
+        )
+    }
+}
+
+/** 1dp 细刻度线（列表顶部，Decode 标尺感）。 */
+@Composable
+private fun TickRule(color: Color) {
+    Canvas(Modifier.fillMaxWidth().height(5.dp)) {
+        val stroke = 1.dp.toPx()
+        val tick = 3.dp.toPx()
+        val gap = 6.dp.toPx()
+        var x = 0f
+        while (x <= size.width) {
+            drawLine(
+                color = color,
+                start = Offset(x, size.height - tick),
+                end = Offset(x, size.height),
+                strokeWidth = stroke,
+            )
+            x += gap
         }
-        Spacer(Modifier.height(6.dp))
-        // 刻度线
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            repeat(24) { i ->
-                Box(Modifier.width(1.dp).height(if (i % 6 == 0) 7.dp else 4.dp)
-                    .background(MaterialTheme.colorScheme.outlineVariant))
-            }
+        drawLine(
+            color = color,
+            start = Offset(0f, size.height - stroke / 2),
+            end = Offset(size.width, size.height - stroke / 2),
+            strokeWidth = stroke,
+        )
+    }
+}
+
+/** 未读圆点：6dp 电光蓝，轻微呼吸脉冲（alpha 0.4 ↔ 1）。 */
+@Composable
+private fun BreathingDot(color: Color) {
+    val transition = rememberInfiniteTransition(label = "unreadDot")
+    val pulse by transition.animateFloat(
+        initialValue = 0.4f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(durationMillis = 900), RepeatMode.Reverse),
+        label = "unreadDotAlpha",
+    )
+    Box(Modifier.size(6.dp).alpha(pulse).clip(CircleShape).background(color))
+}
+
+/**
+ * 列表项入场 alpha：每个邮件 id 只播一次（rememberSaveable 记住已出现），
+ * 前 8 项按 35ms 错峰，之后不限延迟；滚回来直接用 1f，不重复闪烁。
+ */
+@Composable
+private fun rememberEntranceAlpha(key: Any, index: Int): () -> Float {
+    var appeared by rememberSaveable(key) { mutableStateOf(false) }
+    val anim = remember(key) { Animatable(if (appeared) 1f else 0f) }
+    LaunchedEffect(key) {
+        if (!appeared) {
+            val stagger = index.coerceIn(0, 7) * 35L
+            if (stagger > 0) delay(stagger)
+            anim.animateTo(1f, tween(durationMillis = 220))
+            appeared = true
+        } else {
+            anim.snapTo(1f)
         }
     }
-}
-
-/** 未读圆点呼吸（克制：alpha 0.45↔1，1.6s）。 */
-@Composable
-private fun BreathingDot() {
-    val transition = rememberInfiniteTransition(label = "dot")
-    val alpha by transition.animateFloat(
-        initialValue = 0.45f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "dotAlpha")
-    Box(Modifier.size(8.dp).graphicsLayer { this.alpha = alpha }
-        .clip(CircleShape).background(MaterialTheme.colorScheme.primary))
-}
-
-/** 列表项入场：stagger 淡入上移（延迟封顶，滚动加载不重演已见项）。 */
-@Composable
-private fun StaggerIn(index: Int, vararg keys: Any?, content: @Composable () -> Unit) {
-    val progress = remember(*keys) { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        progress.animateTo(1f, tween(320, delayMillis = (index % 12) * 28))
-    }
-    Box(Modifier.graphicsLayer {
-        alpha = progress.value
-        translationY = (1f - progress.value) * 18f
-    }) { content() }
-}
-
-/** 页面切换：详情/写信从右侧滑入淡入。 */
-@Composable
-private fun ScreenTransition(content: @Composable () -> Unit) {
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        progress.animateTo(1f, spring(dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow))
-    }
-    Box(Modifier.fillMaxSize().graphicsLayer {
-        alpha = 0.35f + 0.65f * progress.value
-        translationX = (1f - progress.value) * 64f
-    }) { content() }
+    return { anim.value }
 }
 
 @Composable
 private fun UnreadBadge(count: Int) {
+    val d = LocalDecodeColors.current
     Box(
-        Modifier.clip(RoundedCornerShape(4.dp))
-            .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp))
-            .padding(horizontal = 6.dp, vertical = 1.dp),
+        Modifier.clip(RoundedCornerShape(6.dp))
+            .background(d.accentSoft)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
     ) {
         Text(if (count > 99) "99+" else "$count",
-            style = MaterialTheme.typography.labelSmall, fontFamily = Mono,
-            color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            style = monoTracking(10, FontWeight.SemiBold, d.accentInk))
     }
 }
 
 /**
  * 左滑露出 已读/星标/删除 三个按钮。开合状态由父级持有（同时只开一行）；
- * 拖动过 1/3 吸附打开，否则弹回。点已打开的行只关闭，不进详情。
+ * 拖动过 1/3 吸附打开，否则弹回（spring 弹性回弹）。
+ * 点已打开的行只关闭，不进详情；打开态用 1.5dp 电光蓝描边标出。
  */
 @Composable
 private fun SwipeMailRow(
@@ -934,34 +1310,42 @@ private fun SwipeMailRow(
     onRead: () -> Unit,
     onStar: () -> Unit,
     onDelete: () -> Unit,
+    rowModifier: Modifier = Modifier,
 ) {
+    val d = LocalDecodeColors.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val actionsWidthPx = with(density) { 216.dp.toPx() } // 3 × 72dp
     val offsetX = remember(m.id) { Animatable(0f) }
+    val settleSpec = spring<Float>(
+        dampingRatio = Spring.DampingRatioMediumBouncy,
+        stiffness = Spring.StiffnessMediumLow,
+    )
     LaunchedEffect(isOpen) {
-        offsetX.animateTo(if (isOpen) -actionsWidthPx else 0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow))
+        offsetX.animateTo(if (isOpen) -actionsWidthPx else 0f, settleSpec)
     }
     fun settle() {
         val open = offsetX.value < -actionsWidthPx / 3
         onOpenChange(open)
-        scope.launch { offsetX.animateTo(if (open) -actionsWidthPx else 0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)) }
+        scope.launch { offsetX.animateTo(if (open) -actionsWidthPx else 0f, settleSpec) }
     }
-    Box(Modifier.fillMaxWidth()) {
+    val rowShape = RoundedCornerShape(14.dp)
+    Box(Modifier.fillMaxWidth().then(rowModifier)) {
         Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.End) {
             SwipeActionButton(
                 if (m.isRead) "未读" else "已读",
-                MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary, onRead)
+                d.accent, Color.White, onRead)
             SwipeActionButton(
                 if (m.isStarred) "取消星标" else "星标",
-                Color(0xFFD97706), Color.White, onStar)
+                d.amber, if (d.dark) d.onToneInk else Color.White, onStar)
             SwipeActionButton(
                 "删除",
-                MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onError, onDelete)
+                d.rose, Color.White, onDelete)
         }
         Box(
             Modifier
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .then(if (isOpen) Modifier.border(1.5.dp, d.accent, rowShape) else Modifier)
                 .pointerInput(m.id) {
                     detectHorizontalDragGestures(
                         onDragEnd = { settle() },
@@ -992,56 +1376,60 @@ private fun RowScope.SwipeActionButton(
 
 @Composable
 private fun MailRow(m: MailItem, onClick: () -> Unit) {
+    val d = LocalDecodeColors.current
     val (name, _) = parseSender(m.sender)
     val displayName = name.ifEmpty { "(未知发件人)" }
+    val tone = d.toneOf(domainTone(m.recipientDomain.ifEmpty { m.sender }))
     Row(
         // 不透明背景：左滑时盖住底下的操作按钮。
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+        Modifier.fillMaxWidth().background(d.canvas)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 13.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        // Avatar initial
+        // Avatar initial（域色调色块）
         Box(
-            Modifier.size(42.dp).clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surface)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
+            Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(tone.bg),
             Alignment.Center,
         ) {
             Text(displayName.take(1).uppercase(),
-                color = MaterialTheme.colorScheme.onSurface,
-                fontWeight = FontWeight.SemiBold)
+                color = tone.fg,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold)
         }
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(displayName,
-                    fontWeight = if (m.isRead) FontWeight.Normal else FontWeight.Bold,
+                    fontWeight = if (m.isRead) FontWeight.Medium else FontWeight.SemiBold,
+                    color = if (m.isRead) d.textSecondary else d.textPrimary,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f))
                 if (!m.isRead) {
-                    BreathingDot()
+                    BreathingDot(d.accent)
                     Spacer(Modifier.width(6.dp))
                 }
                 if (m.isStarred) {
-                    Text("★ ", color = Color(0xFFD97706), fontSize = 13.sp)
+                    Text("★ ", color = d.amber, fontSize = 12.sp)
                 }
                 Text(formatListDate(m.createdAt),
-                    style = MaterialTheme.typography.bodySmall, fontFamily = Mono,
-                    color = if (m.isRead) MaterialTheme.colorScheme.onSurfaceVariant
-                            else MaterialTheme.colorScheme.primary,
-                    fontWeight = if (m.isRead) FontWeight.Normal else FontWeight.SemiBold)
+                    style = monoTracking(
+                        11,
+                        if (m.isRead) FontWeight.Normal else FontWeight.SemiBold,
+                        if (m.isRead) d.textMuted else d.accentInk,
+                    ))
             }
             Spacer(Modifier.height(2.dp))
             Text(m.subject.ifEmpty { "(无主题)" },
                 fontWeight = if (m.isRead) FontWeight.Normal else FontWeight.SemiBold,
+                color = if (m.isRead) d.textSecondary else d.textPrimary,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             val sub = listOf(m.preview, m.recipientAddress)
                 .filter { it.isNotEmpty() }.joinToString("  ·  ")
             if (sub.isNotEmpty()) {
                 Spacer(Modifier.height(2.dp))
                 Text(sub, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = d.textMuted,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -1051,22 +1439,24 @@ private fun MailRow(m: MailItem, onClick: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DetailScreen(api: Api, id: Long, onBack: () -> Unit) {
+    val d = LocalDecodeColors.current
     var detail by remember { mutableStateOf<MailDetail?>(null) }
     var error by remember { mutableStateOf("") }
-    val dark = isSystemInDarkTheme()
     LaunchedEffect(id) {
         try { detail = api.mailDetail(id) } catch (e: Exception) { error = e.message ?: "加载失败" }
     }
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = d.reader,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                    containerColor = d.reader,
+                    titleContentColor = d.textPrimary,
+                    navigationIconContentColor = d.textPrimary,
+                    actionIconContentColor = d.textPrimary,
                 ),
                 title = { Text("邮件详情", style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold) },
+                    fontWeight = FontWeight(650)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Text("‹", fontSize = 26.sp) }
                 },
@@ -1075,60 +1465,65 @@ private fun DetailScreen(api: Api, id: Long, onBack: () -> Unit) {
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             when {
-                error.isNotEmpty() -> Text(error, color = MaterialTheme.colorScheme.error,
+                error.isNotEmpty() -> Text(error, color = d.rose,
                     modifier = Modifier.padding(20.dp))
-                detail == null -> Box(Modifier.fillMaxSize(), Alignment.Center) {
-                    CircularProgressIndicator()
-                }
+                detail == null -> DetailSkeleton(d)
                 else -> {
-                    val d = detail!!
-                    val (name, addr) = parseSender(d.item.sender)
+                    val mail = detail!!
+                    val (name, addr) = parseSender(mail.item.sender)
+                    val tone = d.toneOf(domainTone(mail.item.recipientDomain.ifEmpty { mail.item.sender }))
                     Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                        Text(d.item.subject.ifEmpty { "(无主题)" },
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold)
+                        DecodeText(
+                            text = mail.item.subject.ifEmpty { "(无主题)" },
+                            modifier = Modifier.fillMaxWidth(),
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight(650)),
+                            color = d.textPrimary,
+                            decodeBg = d.reader,
+                            durationMs = 460,
+                        )
                         Spacer(Modifier.height(14.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
+                                    .background(tone.bg),
                                 Alignment.Center,
                             ) {
                                 Text(name.ifEmpty { "?" }.take(1).uppercase(),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontWeight = FontWeight.SemiBold)
+                                    color = tone.fg,
+                                    fontWeight = FontWeight.Bold)
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(name.ifEmpty { "(未知发件人)" },
                                     fontWeight = FontWeight.SemiBold,
+                                    color = d.textPrimary,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (addr.isNotEmpty() && addr != name) {
                                     Text(addr, style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = d.textMuted,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
-                            Text(formatFullDate(d.item.createdAt),
-                                style = MaterialTheme.typography.bodySmall, fontFamily = Mono,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(formatFullDate(mail.item.createdAt),
+                                style = monoTracking(10, FontWeight.Normal, d.textMuted))
                         }
                         Spacer(Modifier.height(8.dp))
-                        Text("收件人：${d.item.recipientAddress.ifEmpty { d.item.recipient }}",
+                        Text("收件人：${mail.item.recipientAddress.ifEmpty { mail.item.recipient }}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (d.attachments.isNotEmpty()) {
+                            color = d.textSecondary)
+                        if (mail.attachments.isNotEmpty()) {
                             Spacer(Modifier.height(4.dp))
-                            Text("附件：${d.attachments.joinToString("、")}",
+                            Text("附件：${mail.attachments.joinToString("、")}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                color = d.textSecondary)
                         }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    if (d.bodyHtml.isNotBlank()) {
-                        val bgCss = if (dark) "#18191b" else "#ffffff"
-                        val fgCss = if (dark) "#eeeff1" else "#121212"
+                    HorizontalDivider(thickness = 1.dp, color = d.hairline)
+                    if (mail.bodyHtml.isNotBlank()) {
+                        val bgCss = d.reader.toHexRgb()
+                        val fgCss = d.textPrimary.toHexRgb()
+                        val linkCss = d.accentInk.toHexRgb()
                         AndroidView(
                             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                             factory = { ctx ->
@@ -1151,13 +1546,15 @@ private fun DetailScreen(api: Api, id: Long, onBack: () -> Unit) {
                                 val html = "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
                                     "<style>html{background:$bgCss}img{max-width:100%;height:auto}" +
                                     "body{font-family:sans-serif;word-break:break-word;margin:16px;" +
-                                    "background:$bgCss;color:$fgCss;line-height:1.55}</style>" +
-                                    d.bodyHtml
+                                    "background:$bgCss;color:$fgCss;line-height:1.55}" +
+                                    "a{color:$linkCss}</style>" +
+                                    mail.bodyHtml
                                 wv.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
                             },
                         )
                     } else {
-                        Text(d.bodyText.ifEmpty { "(无正文)" },
+                        Text(mail.bodyText.ifEmpty { "(无正文)" },
+                            color = d.textPrimary,
                             modifier = Modifier.fillMaxSize().navigationBarsPadding()
                                 .padding(20.dp).verticalScroll(rememberScrollState()))
                     }
@@ -1167,9 +1564,76 @@ private fun DetailScreen(api: Api, id: Long, onBack: () -> Unit) {
     }
 }
 
+/** 颜色转 #RRGGBB（供 WebView 内嵌 HTML 主题背景/文字）。 */
+private fun Color.toHexRgb(): String =
+    String.format(java.util.Locale.US, "#%06X", 0xFFFFFF and toArgb())
+
+/**
+ * 邮件详情加载骨架：克制的 Decode 风格渐变细条（卡片底色 + 电光蓝 soft 扫光），
+ * 替代原先的圆形转圈，避免正文区域白闪。
+ */
+@Composable
+private fun DetailSkeleton(d: DecodeColors) {
+    val transition = rememberInfiniteTransition(label = "detailShimmer")
+    val shift by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "detailShimmerShift",
+    )
+    val progress = { shift }
+    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 10.dp)) {
+        ShimmerBlock(d, progress, Modifier.fillMaxWidth(0.72f).height(26.dp), 8.dp)
+        Spacer(Modifier.height(16.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ShimmerBlock(d, progress, Modifier.size(40.dp), 10.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                ShimmerBlock(d, progress, Modifier.fillMaxWidth(0.42f).height(14.dp), 6.dp)
+                Spacer(Modifier.height(8.dp))
+                ShimmerBlock(d, progress, Modifier.fillMaxWidth(0.62f).height(11.dp), 5.dp)
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+        ShimmerBlock(d, progress, Modifier.fillMaxWidth().height(1.dp), 0.dp)
+        Spacer(Modifier.height(18.dp))
+        val widths = listOf(1f, 0.96f, 1f, 0.9f, 0.98f, 0.62f)
+        widths.forEachIndexed { i, w ->
+            ShimmerBlock(d, progress, Modifier.fillMaxWidth(w).height(13.dp), 5.dp)
+            if (i != widths.lastIndex) Spacer(Modifier.height(11.dp))
+        }
+    }
+}
+
+@Composable
+private fun ShimmerBlock(d: DecodeColors, progress: () -> Float, modifier: Modifier, radius: Dp) {
+    Box(
+        modifier.clip(RoundedCornerShape(radius)).drawBehind {
+            val w = size.width
+            if (w <= 0f) return@drawBehind
+            drawRect(d.card)
+            val cx = -w + progress() * (w * 3f)
+            val band = w * 0.9f
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(Color.Transparent, d.accentSoft, Color.Transparent),
+                    startX = cx - band,
+                    endX = cx + band,
+                ),
+                topLeft = Offset.Zero,
+                size = size,
+            )
+        }
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ComposeScreen(api: Api, onDone: (sent: Boolean) -> Unit) {
+    val d = LocalDecodeColors.current
     val scope = rememberCoroutineScope()
     var mailboxes by remember { mutableStateOf<List<Mailbox>>(emptyList()) }
     var from by remember { mutableStateOf<Mailbox?>(null) }
@@ -1184,21 +1648,27 @@ private fun ComposeScreen(api: Api, onDone: (sent: Boolean) -> Unit) {
         catch (e: Exception) { error = e.message ?: "加载发件邮箱失败" }
     }
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = d.canvas,
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground,
+                    containerColor = d.canvas,
+                    titleContentColor = d.textPrimary,
+                    navigationIconContentColor = d.textPrimary,
+                    actionIconContentColor = d.textPrimary,
                 ),
                 title = { Text("写信", style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold) },
+                    fontWeight = FontWeight(650)) },
                 navigationIcon = {
                     IconButton(onClick = { onDone(false) }) { Text("‹", fontSize = 26.sp) }
                 },
                 actions = {
                     TextButton(
                         enabled = !busy && from != null && to.isNotBlank() && subject.isNotBlank(),
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = d.accentInk,
+                            disabledContentColor = d.textFaint,
+                        ),
                         onClick = {
                             busy = true; error = ""
                             scope.launch {
@@ -1215,9 +1685,12 @@ private fun ComposeScreen(api: Api, onDone: (sent: Boolean) -> Unit) {
             .navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)
             .verticalScroll(rememberScrollState())) {
             Box {
-                OutlinedButton(onClick = { menuOpen = true }, shape = RoundedCornerShape(14.dp),
+                OutlinedButton(onClick = { menuOpen = true }, shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = d.textPrimary),
+                    border = BorderStroke(1.dp, d.hairline),
                     modifier = Modifier.fillMaxWidth()) {
-                    Text("发件人：${from?.address ?: "加载中…"}")
+                    Text("发件人：${from?.address ?: "加载中…"}",
+                        style = monoTracking(12, FontWeight.Medium, d.textPrimary))
                 }
                 DropdownMenu(menuOpen, onDismissRequest = { menuOpen = false }) {
                     mailboxes.forEach { mb ->
@@ -1226,21 +1699,183 @@ private fun ComposeScreen(api: Api, onDone: (sent: Boolean) -> Unit) {
                     }
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             OutlinedTextField(to, { to = it }, label = { Text("收件人") }, singleLine = true,
-                shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(14.dp))
-            OutlinedTextField(subject, { subject = it }, label = { Text("主题") },
-                singleLine = true, shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp), colors = decodeFieldColors(),
                 modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(subject, { subject = it }, label = { Text("主题") },
+                singleLine = true, shape = RoundedCornerShape(12.dp), colors = decodeFieldColors(),
+                modifier = Modifier.fillMaxWidth())
+            Spacer(Modifier.height(12.dp))
             OutlinedTextField(body, { body = it }, label = { Text("正文") },
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp), colors = decodeFieldColors(),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp))
             if (error.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
-                Text(error, color = MaterialTheme.colorScheme.error)
+                Text(error, color = d.rose)
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 设置页（0.3.1）：外观模式 / 视觉风格 / 解码动效开关，切换即时生效并持久化。
+// 底部展示当前版本（不暴露内嵌服务器地址；仅未注入且用户手填时展示当前连接）。
+// ---------------------------------------------------------------------------
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SettingsScreen(
+    prefs: Prefs,
+    settings: AppSettings,
+    onSettingsChange: (AppSettings) -> Unit,
+    onBack: () -> Unit,
+) {
+    val d = LocalDecodeColors.current
+    Scaffold(
+        containerColor = d.canvas,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = d.canvas,
+                    titleContentColor = d.textPrimary,
+                    navigationIconContentColor = d.textPrimary,
+                ),
+                title = { Text("设置", style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight(650)) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) { Text("‹", fontSize = 26.sp) }
+                },
+            )
+        },
+    ) { pad ->
+        Column(
+            Modifier.padding(pad).fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+        ) {
+            Spacer(Modifier.height(6.dp))
+            SettingsSection("外观模式 · APPEARANCE")
+            SettingsOption(
+                title = "跟随系统",
+                subtitle = "深浅色随系统设置自动切换",
+                selected = settings.appearance == AppearanceMode.SYSTEM,
+            ) { onSettingsChange(settings.copy(appearance = AppearanceMode.SYSTEM)) }
+            Spacer(Modifier.height(8.dp))
+            SettingsOption(
+                title = "浅色",
+                subtitle = "始终使用浅色界面",
+                selected = settings.appearance == AppearanceMode.LIGHT,
+            ) { onSettingsChange(settings.copy(appearance = AppearanceMode.LIGHT)) }
+            Spacer(Modifier.height(8.dp))
+            SettingsOption(
+                title = "深色",
+                subtitle = "始终使用深色界面",
+                selected = settings.appearance == AppearanceMode.DARK,
+            ) { onSettingsChange(settings.copy(appearance = AppearanceMode.DARK)) }
+
+            Spacer(Modifier.height(22.dp))
+            SettingsSection("视觉风格 · STYLE")
+            SettingsOption(
+                title = "Decode 极客",
+                subtitle = "电光蓝、等宽点缀、刻度条与字符解码动效",
+                selected = settings.visualStyle == VisualStyle.DECODE,
+            ) { onSettingsChange(settings.copy(visualStyle = VisualStyle.DECODE)) }
+            Spacer(Modifier.height(8.dp))
+            SettingsOption(
+                title = "简约经典",
+                subtitle = "中性柔和色板、常规无衬线排版，关闭字符解码动效",
+                selected = settings.visualStyle == VisualStyle.CLASSIC,
+            ) { onSettingsChange(settings.copy(visualStyle = VisualStyle.CLASSIC)) }
+
+            Spacer(Modifier.height(22.dp))
+            SettingsSection("动效 · MOTION")
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(d.card)
+                    .border(1.dp, d.hairline, RoundedCornerShape(12.dp))
+                    .padding(start = 14.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Decode 解码动效", color = d.textPrimary,
+                        fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        if (settings.visualStyle == VisualStyle.DECODE)
+                            "字符解码、开屏动效与球体旋转；可关闭省电"
+                        else "简约经典风格下自动关闭",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = d.textMuted,
+                    )
+                }
+                Switch(
+                    checked = settings.decodeFx,
+                    onCheckedChange = { onSettingsChange(settings.copy(decodeFx = it)) },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = d.btnPrimaryText,
+                        checkedTrackColor = d.accent,
+                        uncheckedThumbColor = d.textMuted,
+                        uncheckedTrackColor = d.bgActive,
+                        uncheckedBorderColor = d.hairline,
+                    ),
+                )
+            }
+
+            Spacer(Modifier.height(30.dp))
+            HorizontalDivider(color = d.hairline)
+            Spacer(Modifier.height(16.dp))
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("AploaMail v${BuildConfig.VERSION_NAME}",
+                    style = monoTracking(12, FontWeight.Medium, d.textMuted))
+                if (Prefs.DEFAULT_SERVER.isBlank() && prefs.server.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("当前连接：${prefs.server}",
+                        style = monoTracking(11, FontWeight.Normal, d.textFaint))
+                }
+            }
+            Spacer(Modifier.height(30.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsSection(label: String) {
+    val d = LocalDecodeColors.current
+    Text(label, style = monoTracking(10, FontWeight.Medium, d.textMuted),
+        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+}
+
+@Composable
+private fun SettingsOption(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val d = LocalDecodeColors.current
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        Modifier.fillMaxWidth().clip(shape)
+            .background(if (selected) d.accentSoft else d.card)
+            .border(if (selected) 1.5.dp else 1.dp, if (selected) d.accent else d.hairline, shape)
+            .clickable(onClick = onClick)
+            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = d.textPrimary,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = d.textMuted)
+        }
+        RadioButton(
+            selected = selected,
+            onClick = onClick,
+            colors = RadioButtonDefaults.colors(
+                selectedColor = d.accent,
+                unselectedColor = d.textMuted,
+            ),
+        )
     }
 }

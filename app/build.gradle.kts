@@ -11,6 +11,31 @@ plugins {
 if (file("google-services.json").exists()) {
     apply(plugin = "com.google.gms.google-services")
 }
+
+// Server default injected at build time — never hard-code a server address in source.
+// Priority: PRISM_SERVER env > -PprismServer property > local.properties prismServer > "".
+// Empty default: the login screen leaves the server field blank for the user to fill in.
+fun localProperty(name: String): String {
+    val f = rootProject.file("local.properties")
+    if (!f.exists()) return ""
+    val props = Properties()
+    f.inputStream().use { props.load(it) }
+    return props.getProperty(name) ?: ""
+}
+
+fun escapeForBuildConfig(value: String): String =
+    value.replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+
+val prismServerRaw: String =
+    (System.getenv("PRISM_SERVER")?.takeIf { it.isNotBlank() }
+        ?: (project.findProperty("prismServer") as? String)?.takeIf { it.isNotBlank() }
+        ?: localProperty("prismServer").takeIf { it.isNotBlank() }
+        ?: "").trim().trimEnd('/')
+val prismServerEscaped: String = escapeForBuildConfig(prismServerRaw)
+
 android {
     namespace = "com.aploa.prismmail"
     compileSdk = 34
@@ -18,18 +43,9 @@ android {
         applicationId = "com.aploa.prismmail"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.3.0"
-        // Default server injected at build time: PRISM_SERVER env var,
-        // -PprismServer property, or local.properties prismServer. Never hardcode.
-        val prismServer = System.getenv("PRISM_SERVER")?.takeIf { it.isNotBlank() }
-            ?: (project.findProperty("prismServer") as String?)
-            ?: Properties().apply {
-                val f = rootProject.file("local.properties")
-                if (f.exists()) f.inputStream().use { load(it) }
-            }.getProperty("prismServer")
-            ?: ""
-        buildConfigField("String", "DEFAULT_SERVER", "\"$prismServer\"")
+        versionCode = 7
+        versionName = "0.3.1"
+        buildConfigField("String", "DEFAULT_SERVER", "\"$prismServerEscaped\"")
     }
     buildTypes { release { isMinifyEnabled = false } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }

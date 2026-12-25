@@ -7,6 +7,8 @@ import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import org.json.JSONArray
@@ -43,6 +45,23 @@ class ReaderLayoutRegressionTest {
             ctx.startActivity(intent)
         }
         fun waitText(value: String) = device.wait(Until.hasObject(By.textContains(value)), 15_000)
+        // A successfully scrolled-off title can become stale between the lookup and reading its bounds.
+        // Re-query the hierarchy; never turn an unresolved stale node into a false success.
+        fun boundsOf(selector: BySelector): android.graphics.Rect? {
+            repeat(5) {
+                try {
+                    return device.findObject(selector)?.visibleBounds
+                } catch (_: StaleObjectException) {
+                    SystemClock.sleep(100)
+                }
+            }
+            error("Could not obtain fresh bounds for $selector")
+        }
+        fun readerScrollBounds(): android.graphics.Rect? {
+            return device.findObjects(By.scrollable(true)).mapNotNull {
+                try { it.visibleBounds } catch (_: StaleObjectException) { null }
+            }.maxByOrNull { it.width() * it.height() }
+        }
         val outputDir = "/data/local/tmp/dot-layout"
         device.executeShellCommand("mkdir -p $outputDir")
         fun shot(name: String) {
@@ -133,16 +152,13 @@ class ReaderLayoutRegressionTest {
                 // For HTML, swipe inside the WebView itself, not the native header.
                 var lastGesture = "none"
                 repeat(5) { attempt ->
-                    val before = device.findObject(subject)?.visibleBounds
+                    val before = boundsOf(subject)
                     if (before != null && !before.isEmpty) {
-                        val web = if (id == 2L) device.findObject(By.clazz("android.webkit.WebView")) else null
-                        val scroll = device.findObjects(By.scrollable(true)).maxByOrNull {
-                            it.visibleBounds.width() * it.visibleBounds.height()
-                        }
-                        val bounds = web?.visibleBounds?.takeIf { it.height() > 80 } ?: scroll?.visibleBounds
+                        val web = if (id == 2L) boundsOf(By.clazz("android.webkit.WebView")) else null
+                        val bounds = web?.takeIf { it.height() > 80 } ?: readerScrollBounds()
                         val x = bounds?.centerX() ?: device.displayWidth / 2
-                        val barBottom = device.findObject(By.text("邮件详情"))?.visibleBounds?.bottom ?: 0
-                        val actionsTop = device.findObject(By.text("回复"))?.visibleBounds?.top ?: device.displayHeight
+                        val barBottom = boundsOf(By.text("邮件详情"))?.bottom ?: 0
+                        val actionsTop = boundsOf(By.text("回复"))?.top ?: device.displayHeight
                         val top = maxOf(bounds?.top ?: device.displayHeight / 5, barBottom + 8)
                         val bottom = minOf(bounds?.bottom ?: device.displayHeight * 4 / 5, actionsTop - 8)
                         assertTrue("No reader gesture space: $top..$bottom", bottom - top > 50)
@@ -151,17 +167,17 @@ class ReaderLayoutRegressionTest {
                         if (attempt < 3) device.swipe(x, bottom - 12, x, top + 12, 45)
                         else device.executeShellCommand("input swipe $x ${bottom - 12} $x ${top + 12} 420")
                         SystemClock.sleep(350)
-                        android.util.Log.i("AploaLayout", "Reader $id attempt $attempt $lastGesture; subject before=$before after=${device.findObject(subject)?.visibleBounds}; scroll=$bounds")
+                        android.util.Log.i("AploaLayout", "Reader $id attempt $attempt $lastGesture; subject before=$before after=${boundsOf(subject)}; scroll=$bounds")
                     }
                 }
                 shot("reader-$id-scrolled")
-                val remaining = device.findObject(subject)?.visibleBounds
+                val remaining = boundsOf(subject)
                 if (remaining != null && !remaining.isEmpty) {
                     // Accessibility scroll is a diagnostic contrast, not a substitute for touch acceptance.
                     val node = scrollNode(inst.uiAutomation.rootInActiveWindow)
                     val acted = node?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) ?: false
                     SystemClock.sleep(500)
-                    android.util.Log.i("AploaLayout", "Reader $id accessibility action=$acted subject after=${device.findObject(subject)?.visibleBounds}")
+                    android.util.Log.i("AploaLayout", "Reader $id accessibility action=$acted subject after=${boundsOf(subject)}")
                     shot("reader-$id-accessibility")
                     fail("Reader $id header still visible after touch gestures ($lastGesture); accessibility scroll=$acted")
                 }

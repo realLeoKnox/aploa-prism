@@ -7,6 +7,7 @@ import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.StaleObjectException
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.Until
 import org.json.JSONArray
@@ -96,14 +97,31 @@ class StartupDetailRegressionTest {
             // Rows below the fold are scrolled into view rather than assumed visible.
             for (i in 1..10) {
                 val target = By.text("Synthetic subject $i")
-                repeat(12) {
+                repeat(24) {
                     if (!device.hasObject(target)) {
-                        val list = device.findObject(By.scrollable(true))
-                            ?: error("No scrollable list")
-                        val bounds = list.visibleBounds
-                        device.swipe(bounds.centerX(), bounds.bottom - bounds.height() / 6,
-                            bounds.centerX(), bounds.bottom - bounds.height() / 2, 55)
-                        SystemClock.sleep(250)
+                        // The failure screenshot showed subjects 7–10 after overshooting subject 5.
+                        // Derive direction from the visible subjects and use a small controlled drag.
+                        val visible = device.findObjects(By.textStartsWith("Synthetic subject ")).mapNotNull { row ->
+                            try {
+                                if (row.visibleBounds.isEmpty) null
+                                else row.text?.removePrefix("Synthetic subject ")?.toIntOrNull()
+                            } catch (_: StaleObjectException) { null }
+                        }.sorted()
+                        if (visible.isEmpty()) {
+                            SystemClock.sleep(150)
+                        } else {
+                            val bounds = device.findObjects(By.scrollable(true)).mapNotNull {
+                                try { it.visibleBounds } catch (_: StaleObjectException) { null }
+                            }.maxByOrNull { it.width() * it.height() }
+                                ?: error("No scrollable list")
+                            val moveEarlier = i < visible.first()
+                            val distance = (bounds.height() / 7).coerceAtLeast(24)
+                            val y = bounds.centerY()
+                            val endY = if (moveEarlier) y + distance else y - distance
+                            android.util.Log.i("AploaRegression", "Locate $i visible=$visible; earlier=$moveEarlier; scroll=$bounds")
+                            device.swipe(bounds.centerX(), y, bounds.centerX(), endY, 65)
+                            SystemClock.sleep(350)
+                        }
                     }
                 }
                 if (!device.hasObject(target)) {

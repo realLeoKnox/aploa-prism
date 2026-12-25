@@ -191,6 +191,10 @@ data class BulkScope(
 )
 
 /** dry_run 预览结果：matchedCount 为影响封数，permanent 标明删除语义。 */
+internal fun shouldApplyLoad(
+    resultGeneration: Long, currentGeneration: Long, resultScope: BulkScope, currentScope: BulkScope,
+): Boolean = resultGeneration == currentGeneration && resultScope == currentScope
+
 data class BulkPreview(val matchedCount: Int, val permanent: Boolean)
 
 class ApiException(val code: Int, message: String) : Exception(message)
@@ -319,14 +323,18 @@ class Api(private val prefs: Prefs) {
     }
     suspend fun cachedMails(folder: String, search: String, domain: String?, address: String?): CachedPage? =
         withContext(Dispatchers.IO) {
-            prefs.readCache(pageKey(folder, search, domain, address))?.let { cached ->
-                val (total, items) = parsePage(cached.getJSONObject("data"))
-                CachedPage(total, items, cached.optLong("time"))
-            }
+            runCatching {
+                prefs.readCache(pageKey(folder, search, domain, address))?.let { cached ->
+                    val (total, items) = parsePage(cached.getJSONObject("data"))
+                    CachedPage(total, items, cached.optLong("time"))
+                }
+            }.getOrNull()
         }
     suspend fun cachedDetail(id: Long): MailDetail? = withContext(Dispatchers.IO) {
-        prefs.readCache("detail:$id")?.optJSONObject("data")?.let { parseDetail(it) }
-            ?.takeIf { it.item.id == id }
+        runCatching {
+            prefs.readCache("detail:$id")?.optJSONObject("data")?.let { parseDetail(it) }
+                ?.takeIf { it.item.id == id }
+        }.getOrNull()
     }
 
     suspend fun mails(
@@ -345,7 +353,7 @@ class Api(private val prefs: Prefs) {
         val req = request("/api/mails").url(url.build()).get().build()
         val (code, body) = exec(req)
         val obj = ensureOk(code, body)
-        if (offset == 0 && mailboxId == null) withContext(Dispatchers.IO) {
+        if (offset == 0 && limit == 30 && mailboxId == null) withContext(Dispatchers.IO) {
             prefs.writeCache(pageKey(folder, search, recipientDomain, recipientAddress), generation, obj)
         }
         return parsePage(obj)

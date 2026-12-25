@@ -205,6 +205,7 @@ private fun App(
     val api = remember { Api(prefs) }
     var onboardingDone by rememberSaveable { mutableStateOf(prefs.onboardingDone) }
     var loggedIn by remember { mutableStateOf(prefs.sessionCookie.isNotEmpty()) }
+    var pendingMailId by rememberSaveable { mutableStateOf(initialMailId) }
     val scope = rememberCoroutineScope()
 
     fun expireSession() {
@@ -232,7 +233,8 @@ private fun App(
     if (!loggedIn) {
         LoginScreen(prefs, api) { loggedIn = true }
     } else {
-        MailScreen(prefs, api, initialMailId, settings, onSettingsChange,
+        LaunchedEffect(Unit) { pendingMailId = null }
+        MailScreen(prefs, api, pendingMailId, settings, onSettingsChange,
             onAuthExpired = ::expireSession) {
             scope.launch(start = CoroutineStart.UNDISPATCHED) { api.logout() }
             loggedIn = false
@@ -463,7 +465,7 @@ private fun MailScreen(
         try {
             if (reset && mails.isEmpty()) {
                 val cached = api.cachedMails(query.folder, query.search, query.recipientDomain, query.recipientAddress)
-                if (generation != loadGeneration || query != BulkScope(folder, appliedSearch, filter.domain, filter.address)) return
+                if (!shouldApplyLoad(generation, loadGeneration, query, BulkScope(folder, appliedSearch, filter.domain, filter.address))) return
                 if (cached != null) {
                     mails = cached.items; total = cached.total; lastSync = cached.time
                     // Background sync is shown in the status strip, not a second spinner.
@@ -471,9 +473,10 @@ private fun MailScreen(
                 }
             }
             val offset = if (reset) 0 else mails.size
-            val (t, items) = api.mails(query.folder, PAGE, offset, query.search,
+            val pageSize = if (reset && !changing) maxOf(PAGE, mails.size).coerceAtMost(100) else PAGE
+            val (t, items) = api.mails(query.folder, pageSize, offset, query.search,
                 query.recipientDomain, query.recipientAddress, null)
-            if (generation != loadGeneration || query != BulkScope(folder, appliedSearch, filter.domain, filter.address)) return
+            if (!shouldApplyLoad(generation, loadGeneration, query, BulkScope(folder, appliedSearch, filter.domain, filter.address))) return
             if (revision == localRevision) {
                 total = t
                 mails = if (reset) items else (mails + items).distinctBy { it.id }
@@ -1130,7 +1133,7 @@ private fun MailScreen(
                     }
                 }
                 PullToRefreshBox(
-                    isRefreshing = refreshing,
+                    isRefreshing = false,
                     onRefresh = { scope.launch { load(true); refreshDomains() } },
                     modifier = Modifier.fillMaxSize(),
                 ) {
@@ -1462,8 +1465,9 @@ private fun DetailScreen(api: Api, id: Long, summary: MailItem?, onAuthExpired: 
                     navigationIconContentColor = d.textPrimary,
                     actionIconContentColor = d.textPrimary,
                 ),
-                title = { Text("邮件详情", style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight(650)) },
+                title = { DecodeText("邮件详情", style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight(650)), color = d.textPrimary, decodeBg = d.reader,
+                    durationMs = 320, maxLines = 1) },
                 navigationIcon = {
                     IconButton(onClick = onBack) { Text("‹", fontSize = 26.sp) }
                 },

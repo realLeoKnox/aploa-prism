@@ -15,15 +15,21 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.*
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -36,9 +42,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,43 +64,30 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
-// ---------- Theme (prism violet, light + dark follow system) ----------
+// ---------- Theme (Decode-inspired: neutral grey, ink, electric blue) ----------
 private val LightScheme = lightColorScheme(
-    primary = Color(0xFF6C4BD8),
-    onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFE7DEFF),
-    onPrimaryContainer = Color(0xFF2A1660),
-    secondary = Color(0xFF5E5A72),
-    onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFE4E0F2),
-    onSecondaryContainer = Color(0xFF1C1A2B),
-    background = Color(0xFFFBFAFD),
-    onBackground = Color(0xFF1B1A24),
-    surface = Color(0xFFFBFAFD),
-    onSurface = Color(0xFF1B1A24),
-    surfaceVariant = Color(0xFFEDEAF4),
-    onSurfaceVariant = Color(0xFF5B576E),
-    outline = Color(0xFF8B869E),
-    outlineVariant = Color(0xFFD9D4E8),
+    primary = Color(0xFF1783FF), onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE3EFFF), onPrimaryContainer = Color(0xFF0A63C9),
+    secondary = Color(0xFF55595F), onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFF2F3F5), onSecondaryContainer = Color(0xFF121212),
+    background = Color(0xFFEAECEF), onBackground = Color(0xFF121212),
+    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF121212),
+    surfaceVariant = Color(0xFFF2F3F5), onSurfaceVariant = Color(0xFF55595F),
+    outline = Color(0xFF8D9390), outlineVariant = Color(0xFFD8DBDE),
+    error = Color(0xFFE5484D),
 )
 private val DarkScheme = darkColorScheme(
-    primary = Color(0xFFC9B8FF),
-    onPrimary = Color(0xFF351E7A),
-    primaryContainer = Color(0xFF4C348F),
-    onPrimaryContainer = Color(0xFFE7DEFF),
-    secondary = Color(0xFFC6C1DC),
-    onSecondary = Color(0xFF302D42),
-    secondaryContainer = Color(0xFF454159),
-    onSecondaryContainer = Color(0xFFE4E0F2),
-    background = Color(0xFF131218),
-    onBackground = Color(0xFFE6E2F2),
-    surface = Color(0xFF131218),
-    onSurface = Color(0xFFE6E2F2),
-    surfaceVariant = Color(0xFF2A2836),
-    onSurfaceVariant = Color(0xFFB9B3CC),
-    outline = Color(0xFF8B869E),
-    outlineVariant = Color(0xFF403C52),
+    primary = Color(0xFF1A8BFF), onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF0A2E52), onPrimaryContainer = Color(0xFF6FB4FF),
+    secondary = Color(0xFFA9ADB3), onSecondary = Color(0xFF121212),
+    secondaryContainer = Color(0xFF222326), onSecondaryContainer = Color(0xFFEEEFF1),
+    background = Color(0xFF101113), onBackground = Color(0xFFEEEFF1),
+    surface = Color(0xFF18191B), onSurface = Color(0xFFEEEFF1),
+    surfaceVariant = Color(0xFF222326), onSurfaceVariant = Color(0xFFA9ADB3),
+    outline = Color(0xFF7B8086), outlineVariant = Color(0xFF2E3034),
+    error = Color(0xFFF06A6E),
 )
+private val Mono = FontFamily.Monospace
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -224,9 +219,10 @@ private fun LoginScreen(prefs: Prefs, api: Api, onDone: () -> Unit) {
             .padding(horizontal = 28.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.Center,
     ) {
-        Text("PrismMail", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary)
+        Text("AploaMail", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onBackground)
         Spacer(Modifier.height(4.dp))
+        Text("PRISM-MAIL / DECODE", fontFamily = Mono, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
         Text("登录你的 prism-mail 服务器", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(32.dp))
         OutlinedTextField(server, { server = it }, label = { Text("服务器地址") },
@@ -454,12 +450,12 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
 
     if (detailId != null) {
         BackHandler { detailId = null; scope.launch { load(true) } }
-        DetailScreen(api, detailId!!) { detailId = null; scope.launch { load(true) } }
+        ScreenTransition { DetailScreen(api, detailId!!) { detailId = null; scope.launch { load(true) } } }
         return
     }
     if (composing) {
         BackHandler { composing = false }
-        ComposeScreen(api) { sent -> composing = false; if (sent) scope.launch { load(true) } }
+        ScreenTransition { ComposeScreen(api) { sent -> composing = false; if (sent) scope.launch { load(true) } } }
         return
     }
     // Back closes the drawer first; on the root list it asks before exiting
@@ -470,7 +466,7 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
     if (showExit) {
         AlertDialog(
             onDismissRequest = { showExit = false },
-            title = { Text("退出 PrismMail？") },
+            title = { Text("退出 AploaMail？") },
             confirmButton = {
                 TextButton(onClick = { showExit = false; activity?.finish() }) { Text("退出") }
             },
@@ -564,11 +560,11 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                     ),
                 ) {
                     item {
-                        Text("PrismMail", style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary,
+                        Text("AploaMail", style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(start = 12.dp))
                         Text(prefs.username + " @ " + prefs.server.removePrefix("https://"),
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall, fontFamily = Mono,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 12.dp, top = 2.dp))
                         Spacer(Modifier.height(22.dp))
@@ -578,11 +574,12 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                     }
                     items(FOLDERS) { (id, name) ->
                         NavigationDrawerItem(
+                            modifier = if (folder == id) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier,
                             label = { Text(name) }, selected = folder == id,
                             shape = RoundedCornerShape(12.dp),
                             colors = NavigationDrawerItemDefaults.colors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedContainerColor = Color.Transparent,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
                             ),
                             onClick = { folder = id; scope.launch { drawer.close() } })
                     }
@@ -592,17 +589,19 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 12.dp, bottom = 6.dp))
                         NavigationDrawerItem(
+                            modifier = if (filter.domain == null) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier,
                             label = { Text("全部邮件") }, selected = filter.domain == null,
                             shape = RoundedCornerShape(12.dp),
                             colors = NavigationDrawerItemDefaults.colors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedContainerColor = Color.Transparent,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
                             ),
                             onClick = { filter = Filter(); scope.launch { drawer.close() } })
                     }
                     items(domains) { d ->
                         var expanded by remember(d.domain) { mutableStateOf(false) }
                         NavigationDrawerItem(
+                            modifier = if (filter.domain == d.domain && filter.address == null) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier,
                             label = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(d.domain, maxLines = 1,
@@ -610,25 +609,26 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                                         modifier = Modifier.weight(1f))
                                     if (d.unread > 0) UnreadBadge(d.unread)
                                     Text("  ${d.count}",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        style = MaterialTheme.typography.bodySmall, fontFamily = Mono,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             },
                             selected = filter.domain == d.domain && filter.address == null,
                             shape = RoundedCornerShape(12.dp),
                             colors = NavigationDrawerItemDefaults.colors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedContainerColor = Color.Transparent,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
                             ),
                             onClick = {
                                 filter = Filter(domain = d.domain, label = d.domain)
                                 expanded = !expanded
                             },
                         )
-                        if (expanded) {
+                        AnimatedVisibility(expanded, enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                          Column {
                             d.recipients.forEach { r ->
                                 NavigationDrawerItem(
-                                    modifier = Modifier.padding(start = 18.dp),
+                                    modifier = Modifier.padding(start = 18.dp).then(if (filter.address == r.address) Modifier.border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp)) else Modifier),
                                     label = {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(r.address, maxLines = 1,
@@ -637,15 +637,15 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                                                 modifier = Modifier.weight(1f))
                                             if (r.unread > 0) UnreadBadge(r.unread)
                                             Text("  ${r.count}",
-                                                style = MaterialTheme.typography.bodySmall,
+                                                style = MaterialTheme.typography.bodySmall, fontFamily = Mono,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     },
                                     selected = filter.address == r.address,
                                     shape = RoundedCornerShape(12.dp),
                                     colors = NavigationDrawerItemDefaults.colors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        selectedContainerColor = Color.Transparent,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
                                     ),
                                     onClick = {
                                         filter = Filter(d.domain, r.address, r.address)
@@ -653,6 +653,7 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                                     },
                                 )
                             }
+                          }
                         }
                     }
                     item {
@@ -745,6 +746,13 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                         TextButton(onClick = { search = ""; appliedSearch = "" }) { Text("清除") }
                     }
                 }
+                // Decode 状态信息条：发丝描边 + 等宽计数 + 刻度线
+                StatusStrip(
+                    unread = domains.sumOf { it.unread },
+                    domainCount = domains.size,
+                    total = total,
+                    syncing = loading || refreshing,
+                )
                 // 搜索状态下的关键词批量入口（范围含当前文件夹与域筛选）。
                 if (appliedSearch.isNotBlank()) {
                     Row(
@@ -774,7 +782,8 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
-                        items(mails, key = { it.id }) { m ->
+                        itemsIndexed(mails, key = { _, m -> m.id }) { index, m ->
+                          StaggerIn(index, m.id, folder, filter, appliedSearch) {
                             SwipeMailRow(
                                 m = m,
                                 isOpen = openSwipeId == m.id,
@@ -793,6 +802,7 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
                                 onStar = { onSwipeStar(m) },
                                 onDelete = { onSwipeDelete(m) },
                             )
+                          }
                             HorizontalDivider(
                                 Modifier.padding(start = 76.dp),
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
@@ -825,16 +835,89 @@ private fun MailScreen(prefs: Prefs, api: Api, initialMailId: Long?, onLogout: (
     }
 }
 
+
+/** Decode 状态信息条：发丝描边、等宽计数、底部刻度线。 */
+@Composable
+private fun StatusStrip(unread: Int, domainCount: Int, total: Int, syncing: Boolean) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("UNREAD ", fontFamily = Mono, fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("$unread", fontFamily = Mono, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                color = if (unread > 0) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface)
+            Text("  ·  DOMAINS $domainCount  ·  TOTAL $total",
+                fontFamily = Mono, fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.weight(1f))
+            if (syncing) BreathingDot()
+            Text(if (syncing) " SYNC" else "IDLE", fontFamily = Mono, fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(6.dp))
+        // 刻度线
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            repeat(24) { i ->
+                Box(Modifier.width(1.dp).height(if (i % 6 == 0) 7.dp else 4.dp)
+                    .background(MaterialTheme.colorScheme.outlineVariant))
+            }
+        }
+    }
+}
+
+/** 未读圆点呼吸（克制：alpha 0.45↔1，1.6s）。 */
+@Composable
+private fun BreathingDot() {
+    val transition = rememberInfiniteTransition(label = "dot")
+    val alpha by transition.animateFloat(
+        initialValue = 0.45f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse), label = "dotAlpha")
+    Box(Modifier.size(8.dp).graphicsLayer { this.alpha = alpha }
+        .clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+}
+
+/** 列表项入场：stagger 淡入上移（延迟封顶，滚动加载不重演已见项）。 */
+@Composable
+private fun StaggerIn(index: Int, vararg keys: Any?, content: @Composable () -> Unit) {
+    val progress = remember(*keys) { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, tween(320, delayMillis = (index % 12) * 28))
+    }
+    Box(Modifier.graphicsLayer {
+        alpha = progress.value
+        translationY = (1f - progress.value) * 18f
+    }) { content() }
+}
+
+/** 页面切换：详情/写信从右侧滑入淡入。 */
+@Composable
+private fun ScreenTransition(content: @Composable () -> Unit) {
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, spring(dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow))
+    }
+    Box(Modifier.fillMaxSize().graphicsLayer {
+        alpha = 0.35f + 0.65f * progress.value
+        translationX = (1f - progress.value) * 64f
+    }) { content() }
+}
+
 @Composable
 private fun UnreadBadge(count: Int) {
     Box(
-        Modifier.clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.primary)
-            .padding(horizontal = 7.dp, vertical = 1.dp),
+        Modifier.clip(RoundedCornerShape(4.dp))
+            .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(4.dp))
+            .padding(horizontal = 6.dp, vertical = 1.dp),
     ) {
         Text(if (count > 99) "99+" else "$count",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onPrimary, fontWeight = FontWeight.Bold)
+            style = MaterialTheme.typography.labelSmall, fontFamily = Mono,
+            color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -857,12 +940,12 @@ private fun SwipeMailRow(
     val actionsWidthPx = with(density) { 216.dp.toPx() } // 3 × 72dp
     val offsetX = remember(m.id) { Animatable(0f) }
     LaunchedEffect(isOpen) {
-        offsetX.animateTo(if (isOpen) -actionsWidthPx else 0f, tween(220))
+        offsetX.animateTo(if (isOpen) -actionsWidthPx else 0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow))
     }
     fun settle() {
         val open = offsetX.value < -actionsWidthPx / 3
         onOpenChange(open)
-        scope.launch { offsetX.animateTo(if (open) -actionsWidthPx else 0f, tween(220)) }
+        scope.launch { offsetX.animateTo(if (open) -actionsWidthPx else 0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)) }
     }
     Box(Modifier.fillMaxWidth()) {
         Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.End) {
@@ -913,19 +996,20 @@ private fun MailRow(m: MailItem, onClick: () -> Unit) {
     val displayName = name.ifEmpty { "(未知发件人)" }
     Row(
         // 不透明背景：左滑时盖住底下的操作按钮。
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background)
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.Top,
     ) {
         // Avatar initial
         Box(
-            Modifier.size(42.dp).clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer),
+            Modifier.size(42.dp).clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
             Alignment.Center,
         ) {
             Text(displayName.take(1).uppercase(),
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.width(14.dp))
@@ -936,15 +1020,14 @@ private fun MailRow(m: MailItem, onClick: () -> Unit) {
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f))
                 if (!m.isRead) {
-                    Box(Modifier.size(8.dp).clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary))
+                    BreathingDot()
                     Spacer(Modifier.width(6.dp))
                 }
                 if (m.isStarred) {
                     Text("★ ", color = Color(0xFFD97706), fontSize = 13.sp)
                 }
                 Text(formatListDate(m.createdAt),
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall, fontFamily = Mono,
                     color = if (m.isRead) MaterialTheme.colorScheme.onSurfaceVariant
                             else MaterialTheme.colorScheme.primary,
                     fontWeight = if (m.isRead) FontWeight.Normal else FontWeight.SemiBold)
@@ -1007,12 +1090,13 @@ private fun DetailScreen(api: Api, id: Long, onBack: () -> Unit) {
                         Spacer(Modifier.height(14.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
-                                Modifier.size(40.dp).clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                Modifier.size(40.dp).clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
                                 Alignment.Center,
                             ) {
                                 Text(name.ifEmpty { "?" }.take(1).uppercase(),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     fontWeight = FontWeight.SemiBold)
                             }
                             Spacer(Modifier.width(12.dp))
@@ -1027,7 +1111,7 @@ private fun DetailScreen(api: Api, id: Long, onBack: () -> Unit) {
                                 }
                             }
                             Text(formatFullDate(d.item.createdAt),
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall, fontFamily = Mono,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         Spacer(Modifier.height(8.dp))
@@ -1043,8 +1127,8 @@ private fun DetailScreen(api: Api, id: Long, onBack: () -> Unit) {
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     if (d.bodyHtml.isNotBlank()) {
-                        val bgCss = if (dark) "#131218" else "#ffffff"
-                        val fgCss = if (dark) "#e6e2f2" else "#1b1a24"
+                        val bgCss = if (dark) "#18191b" else "#ffffff"
+                        val fgCss = if (dark) "#eeeff1" else "#121212"
                         AndroidView(
                             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
                             factory = { ctx ->

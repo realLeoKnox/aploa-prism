@@ -44,8 +44,8 @@ android {
         applicationId = "com.aploa.prismmail"
         minSdk = 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "0.3.1"
+        versionCode = 8
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "DEFAULT_SERVER", "\"$prismServerEscaped\"")
         val commit = System.getenv("GITHUB_SHA")?.takeIf { it.matches(Regex("[0-9a-fA-F]{7,40}")) }?.take(8) ?: "unknown"

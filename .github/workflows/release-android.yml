@@ -1,0 +1,173 @@
+name: Release AploaMail Android
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - app/build.gradle.kts
+      - .github/workflows/release-android.yml
+permissions:
+  contents: read
+concurrency:
+  group: aploa-android-release
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      asset: ${{ steps.version.outputs.asset }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Determine release version
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(sed -nE 's/^[[:space:]]*versionName = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' app/build.gradle.kts)
+          code=$(sed -nE 's/^[[:space:]]*versionCode = ([0-9]+)$/\1/p' app/build.gradle.kts)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$code" =~ ^[1-9][0-9]*$ ]]
+          printf 'tag=v%s\nasset=AploaMail-v%s.apk\ncode=%s\nversion=%s\n' "$version" "$version" "$code" "$version" >> "$GITHUB_OUTPUT"
+      - name: Require release configuration
+        env:
+          PRISM_SERVER: ${{ secrets.PRISM_SERVER }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.parse
+          names = ("PRISM_SERVER", "GOOGLE_SERVICES_JSON", "ANDROID_KEYSTORE_BASE64",
+                   "ANDROID_KEYSTORE_PASSWORD", "ANDROID_KEY_ALIAS", "ANDROID_KEY_PASSWORD")
+          missing = [n for n in names if not os.environ.get(n, "").strip()]
+          if missing:
+              raise SystemExit("Missing repository secrets: " + ", ".join(missing))
+          try:
+              url = urllib.parse.urlsplit(os.environ["PRISM_SERVER"].strip())
+              assert url.scheme == "https" and url.hostname and not url.username and not url.password
+              assert not url.query and not url.fragment
+              data = json.loads(os.environ["GOOGLE_SERVICES_JSON"])
+              assert any(c.get("client_info", {}).get("android_client_info", {}).get("package_name")
+                         == "com.aploa.prismmail" for c in data.get("client", []))
+          except Exception:
+              raise SystemExit("Invalid HTTPS PRISM_SERVER or GOOGLE_SERVICES_JSON package mismatch")
+          with open("app/google-services.json", "w") as f:
+              json.dump(data, f)
+          print("Release configuration present (values not logged)")
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Compile release APK, unit tests and lint
+        env:
+          PRISM_SERVER: ${{ secrets.PRISM_SERVER }}
+        run: gradle assembleRelease testDebugUnitTest lintRelease --no-daemon
+      - name: Sign and verify release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+          APK_ASSET: ${{ steps.version.outputs.asset }}
+          VERSION: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp "$RUNNER_TEMP/aploa-key.XXXXXX")
+          aligned=$(mktemp "$RUNNER_TEMP/aploa-aligned.XXXXXX")
+          trap 'rm -f "$key" "$aligned" app/google-services.json' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$key"
+          unset ANDROID_KEYSTORE_BASE64
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          mkdir -p dist
+          "$tools/zipalign" -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk "$aligned"
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "dist/$APK_ASSET" "$aligned"
+          "$tools/zipalign" -c -p 4 "dist/$APK_ASSET"
+          "$tools/apksigner" verify --verbose --print-certs "dist/$APK_ASSET" > "$RUNNER_TEMP/aploa-cert.txt"
+          cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/aploa-cert.txt")
+          [[ "$cert" =~ ^[0-9a-fA-F]{64}$ ]]
+          if [[ -n "$EXPECTED_CERT_SHA256" ]]; then
+            expected=$(printf '%s' "$EXPECTED_CERT_SHA256" | tr -d ':' | tr 'A-F' 'a-f')
+            [[ "$expected" =~ ^[0-9a-f]{64}$ && "$(printf '%s' "$cert" | tr 'A-F' 'a-f')" == "$expected" ]] || { echo "Release signer does not match pinned certificate"; exit 1; }
+          fi
+          printf '%s\n' "$cert" > dist/signing-cert-sha256.txt
+          echo "APK signature verified; signer SHA-256: $cert"
+          "$tools/aapt" dump badging "dist/$APK_ASSET" > "$RUNNER_TEMP/aploa-badging.txt"
+          grep -F "package: name='com.aploa.prismmail' versionCode='$VERSION_CODE' versionName='$VERSION'" "$RUNNER_TEMP/aploa-badging.txt"
+          "$tools/aapt" dump resources "dist/$APK_ASSET" > "$RUNNER_TEMP/aploa-resources.txt"
+          grep -q 'string/google_app_id' "$RUNNER_TEMP/aploa-resources.txt"
+          grep -q 'string/gcm_defaultSenderId' "$RUNNER_TEMP/aploa-resources.txt"
+          rm -f "$RUNNER_TEMP/aploa-resources.txt"
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          candidates = list(Path("app/build/generated/source/buildConfig/release").rglob("BuildConfig.java"))
+          if not candidates or not any(re.search(r'DEFAULT_SERVER\s*=\s*"[^"]+"', p.read_text()) for p in candidates):
+              raise SystemExit("Default server was not injected")
+          PY
+          (cd dist && sha256sum "$APK_ASSET" > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aploa-release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: aploa-release
+          path: dist
+      - name: Publish verified GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          APK_ASSET: ${{ needs.build.outputs.asset }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite: $TAG"
+            exit 1
+          fi
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            test "$(git rev-list -n 1 "$TAG")" = "$GITHUB_SHA"
+          fi
+          if [ -f "docs/releases/$TAG.md" ]; then
+            notes=(--notes-file "docs/releases/$TAG.md")
+          else
+            notes=(--generate-notes)
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "AploaMail $TAG" --draft "${notes[@]}" \
+            "dist/$APK_ASSET" dist/SHA256SUMS dist/signing-cert-sha256.txt
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets \
+            --jq '.isDraft and ([.assets[].name] | sort == (["SHA256SUMS","signing-cert-sha256.txt","'"$APK_ASSET"'"] | sort))' | grep -qx true
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,url,tagName,assets

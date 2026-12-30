@@ -1,73 +1,119 @@
-# AploaMail Android（0.4.0 · Decode 主题）
+# AploaMail
 
-Kotlin + Jetpack Compose 原生客户端（包名 `com.aploa.prismmail`，应用显示名 **AploaMail**），单 Activity，minSdk 26 / targetSdk 34。0.2.0 起包名即 `com.aploa.prismmail`；0.3.0 将显示名改为 `AploaMail` 并换上 Decode 主题（浅色 Day / 深色 Night）；0.3.1（versionCode 7）加入首次启动引导、冷启动开屏、可折叠搜索、Decode 标题动效与主题设置页。
+**AploaMail** 是一款 Kotlin + Jetpack Compose 原生 Android 邮件客户端（包名 `com.aploa.prismmail`，minSdk 26 / targetSdk 34），采用标志性的 **Decode 主题**（电光蓝、等宽点缀、字符解码动效），支持 FCM 推送、加密离线缓存与附件下载。
 
-> 0.4.0（versionCode 8）：P0：保留原有短开屏和标题 Decode 动效，后台加载并行，使用账户/会话隔离的 AES-GCM Android Keystore 邮件缓存（最多 20 条记录，每条最多 512 KiB），离线保留已缓存内容，详情标题先显示。P1：统一线性导航图标、搜索提交和退出恢复、收件域标签、详情快捷操作与回复/转发草稿。P2 候选：关于页显示版本、构建日期、短提交号及许可状态，标志可手动回看球体；推送诊断显示权限、注册状态和最近接收/同步时间，不显示凭据。
+[![Release](https://img.shields.io/badge/release-v0.4.0-1783FF)](https://github.com/realLeoKnox/aploa-prism/releases/tag/v0.4.0)
+[![License](https://img.shields.io/badge/license-MITNC--1.0%20(source--available)-55595F)](./LICENSE)
+[![Platform](https://img.shields.io/badge/Android-8.0%2B-3DDC84)](https://developer.android.com/)
 
-**服务器地址不写进源码与仓库**：默认值在构建期注入——优先级 `PRISM_SERVER` 环境变量 > `-PprismServer=...` 属性 > `local.properties` 里的 `prismServer` > 空字符串。注入值经引号/反斜杠转义后写入 `BuildConfig.DEFAULT_SERVER`。
-- 注入了内嵌地址时，登录页**完全不显示服务器地址输入框**（仅账号、密码与登录按钮，内部直接使用 `BuildConfig.DEFAULT_SERVER`）；抽屉与设置页也不展示内嵌地址。
-- 未注入（空包）时，登录页才显示手动服务器地址输入框作为兜底，设置页底部显示手填的当前连接。
+> 当前版本 **v0.4.0**（versionCode 8）。许可：[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)（`LicenseRef-MITNC-1.0`，source-available，非 OSI 开源协议），允许宽松使用，但明确排除 Anthropic, PBC 及其关联公司与 Claude 产品/服务使用。
 
-## 功能
-- 首次启动引导（仅一次）：SharedPreferences `onboarding_done`（默认 false）。极简全屏引导页：顶部原生 Compose `Canvas` 绘制的缓慢旋转 3D 电光蓝字符球（移植自 `DecodeField.vue` `mode="sphere"`，golden spiral 340 点、`@#*{}<>/+=●▲` 与圆点、深度 alpha 与缩放），标题 `Welcome to AploaMail` 用 `DecodeText` 逐字解码落定，底部「开始使用」按钮持久化 `onboarding_done = true` 进入日常流程。
-- 日常冷启动：恢复已完成首次引导后的品牌开屏（480ms + 180ms 淡出）；缓存列表、会话校验和网络同步在开屏下并行，不等待网络。系统启动底色跟随系统日/夜主题。
-- 登录：`POST /api/auth/login`，保存 `prism_session` cookie（SharedPreferences），启动时 `GET /api/auth/me` 校验会话；请求带 `X-Requested-With: prismmail`（后端据此允许 mark_read/force_sync）。
-- 域分类抽屉：`GET /api/recipient-domains` 域→原始收件地址树（计数/未读），点选后以 `recipient_domain` / `recipient_address` 过滤；另含文件夹（收件箱/星标/已发送/草稿箱/已删除）、底部「⚙ 设置」入口与退出登录。展开域的收件人列表带 `AnimatedVisibility` 展开/收起动画。
-- 邮件列表：`GET /api/mails?folder&limit&offset&search&recipient_*`，分页（滚动到底/加载更多）+ 下拉刷新。顶部有等宽状态信息条（未读 · 域数 · 同步状态）；Decode 风格显示 1dp 细刻度线，简约经典风格改为普通细分割线。
-- 搜索：顶栏平时只放一个 🔍 放大镜图标（与 ⚙ 设置图标）；点击 🔍 用 `AnimatedVisibility` 平滑展开搜索输入框并自动聚焦（`FocusRequester`），输入后点文本框尾部放大镜或键盘搜索键应用（`search` 参数：主题/发件人/收件人/预览/正文）；点 ✕ 或返回键清空并收起。退出搜索时还原原文件夹、收件域和滚动位置；旧查询响应不会覆盖新查询。
-- 邮件详情：`GET /api/mails/{id}`，详情立即复用列表摘要填充主题、发件人及时间，正文独立加载；实际邮件主题恢复原有 Decode 动效，顶部「邮件详情」保持静态；主题、发件人、收件人和附件随正文一起滚动。HTML 用 WebView 渲染（禁用 JavaScript、禁文件/内容访问、禁 DOM storage、拦截跳转），无 HTML 时显示纯文本；附件支持经会话认证的下载、系统文档选择器保存与打开，详见 [附件下载](docs/attachment-download.md)。
-- 写信：发件邮箱来自 `GET /api/mailboxes/grouped`，发送 `POST /api/mails {mailbox_id, recipient, subject, body_text}`。
-- 一键已读 / 一键删除：列表顶部 ⋮ 菜单（当前文件夹+域筛选范围）；搜索状态下搜索框下方另有关键词批量入口（`search` 叠加当前文件夹/域筛选）。确认框先同参数 `dry_run:true` 拿 `matched_count` 显示封数（已读为未读数、删除为总数，`permanent` 标明删除语义），确认后去掉 `dry_run` 执行 `POST /api/mails/bulk-read|bulk-delete {folder,search,recipient_domain,recipient_address}`，路径集中在 `Api.kt` 的 `ApiPaths`。
-- 左滑操作：邮件行左滑露出已读/星标/删除（`PATCH/DELETE /api/mails/{id}`，乐观更新、失败回滚；开合带 spring 弹性回弹，打开态 1.5dp 强调色描边）；删除带 Snackbar 撤销（PATCH folder 回原文件夹）；已删除文件夹里左滑删除是彻底删除、先弹确认。
-- 列表根页面按返回弹退出确认（防误触）；搜索展开时返回先收起搜索；抽屉/详情/写信/设置返回行为不变。
-- FCM 推送：`PrismFcmService`（FirebaseMessagingService）接收并弹通知（点击打开 App，带 mail_id 直达详情）；登录后及 token 刷新时向 `POST /api/devices/register {token, platform:"android"}` 上报。
-  - 推送需部署端支持设备注册及 FCM 发送；线上发送载荷待核验。通知直达必须携带有效的 `data.mail_id`。详见 [P0 通知路由与真实 FCM 验收](docs/notification-routing.md)。
+## 界面预览
 
-## 主题与设置（立即生效并持久化）
-从顶栏 ⚙ 图标或抽屉底部「⚙ 设置」打开设置页：
-- **外观模式**：`跟随系统`（默认）/ `浅色` / `深色`（对应 `system` / `light` / `dark`）。
-- **视觉风格**：`Decode 极客`（默认：电光蓝、等宽点缀、刻度条、字符解码动效）/ `简约经典`（中性柔和色板、常规无衬线排版、关闭字符解码动效）。
-- **动效开关**：`Decode 解码动效`（开启 / 关闭，默认开启；关闭后字符解码改为淡入，便于省电或嫌花哨时关闭）。
-- 底部展示当前版本 `AploaMail v0.4.0`；不暴露内嵌服务器地址，仅在 `DEFAULT_SERVER` 为空且用户手填时展示当前连接。
+> 截图来自 v0.3.1；敏感内容已脱敏。
 
-### 色板与排版
-- 令牌集中在 `app/src/main/java/com/aploa/prismmail/DecodeTheme.kt`（`DecodeColors`、`LocalDecodeColors`、`LocalDecodeMotion`、`DecodeTheme`、`AppearanceMode`、`VisualStyle`）。
-- **Decode 极客 · Day**：画布 `#EAECEF`、面板/阅读区 `#FFFFFF`、卡片 `#F2F3F5`、细描边 `#14121212`、正文 `#121212`、次要 `#55595F`、弱化 `#8D9390`、电光蓝强调 `#1783FF`（ink `#0A63C9`、soft `rgba(23,131,255,0.09)`）、主按钮 `#121212` 底白字。
-- **Decode 极客 · Night**：画布 `#101113`、面板/阅读区 `#18191B`、卡片 `#222326`、细描边 `#12FFFFFF`、正文 `#EEEFF1`、次要 `#A9ADB3`、弱化 `#7B8086`、电光蓝强调 `#1A8BFF`（ink `#6FB4FF`、soft `rgba(26,139,255,0.14)`）、主按钮 `#EEEFF1` 底墨黑字。
-- **简约经典**：低饱和石板灰蓝强调色（Day `#5B6B82` / Night `#9AAFCC`）、中性米白/炭黑底、柔和粉彩；`monoTracking(...)` 改为常规无衬线（仍保留 tnum）；不显示刻度条与字符解码动效。
-- 文件夹符号沿用 Decode FOLDER_LOOK（收件箱 `@`、星标 `★`、已发送 `↗`、草稿箱 `✎`、已删除 `×`）。
-- 克制动效：列表项入场 stagger 淡入（每封只播一次）、未读圆点电光蓝呼吸脉冲、左滑 spring 回弹、域抽屉收件人列表 `AnimatedVisibility` 展开/收起。
+| 欢迎引导 | 登录 | 收件箱 |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/01-welcome.jpg" width="240" alt="首次启动引导：3D 字符球"><br>首次启动引导：3D 字符球与解码标题 | <img src="docs/screenshots/02-login.jpg" width="240" alt="登录页"><br>登录页（已注入默认服务器时） | <img src="docs/screenshots/03-inbox.jpg" width="240" alt="收件箱列表"><br>收件箱：状态信息条与邮件列表 |
+| **域分类抽屉** | **邮件详情** | **外观与动效设置** |
+| <img src="docs/screenshots/04-drawer.jpg" width="240" alt="域分类抽屉"><br>文件夹与收件域分类（未读 / 总数） | <img src="docs/screenshots/05-detail.jpg" width="240" alt="邮件详情"><br>邮件详情：HTML 正文、回复与转发 | <img src="docs/screenshots/06-settings.jpg" width="240" alt="设置页"><br>外观模式、视觉风格与解码动效 |
 
-## 启用 FCM（替换占位）
-1. Firebase Console 建项目 → 添加 Android 应用，包名 `com.aploa.prismmail`。
-2. 下载真实 `google-services.json` 放到 `app/google-services.json`（仓库根有 `google-services.json.example` 说明格式；真实文件已在 .gitignore）。
-3. 重新构建：`app/build.gradle.kts` 检测到该文件才 apply `com.google.gms.google-services` 插件；没有它也能正常构建运行，只是 Firebase 不初始化、拿不到 token、推送不工作。
+## 核心特性
 
-## 构建
-需要 JDK 17 + Android SDK（platform 34、build-tools 34.0.0）。
+### 界面与体验
+- **首次启动引导**：全屏 Compose `Canvas` 绘制的 3D 电光蓝字符球（golden spiral 340 点缓慢旋转），标题 `Welcome to AploaMail` 以 `DecodeText` 逐字解码落定；点「开始使用」后写入 `onboarding_done`，之后不再重复。
+- **冷启动开屏**：品牌开屏 480ms + 180ms 淡出，缓存列表、会话校验与网络同步在开屏下并行，不阻塞启动。
+- **双视觉风格与深浅色**：外观可选 `跟随系统 / 浅色 / 深色`；视觉风格可选 `Decode 极客`（电光蓝、等宽点缀、刻度条、字符解码动效）或 `简约经典`（中性柔和色板、常规无衬线排版、关闭解码动效）；可单独关闭解码动效（改为淡入）。设置即时生效并持久化。
+- **关于页**：显示版本、构建日期、短提交号与许可状态；应用标志可手动回看字符球。
+
+### 邮件与缓存
+- **缓存优先与离线缓存**：后台加载并行；使用按账户/会话隔离的 AES-GCM + Android Keystore 邮件缓存（最多 20 条记录，每条最多 512 KiB），离线时可阅读已缓存内容，详情标题先以列表摘要显示。
+- **域分类抽屉**：文件夹（收件箱 / 星标 / 已发送 / 草稿箱 / 已删除）与 域 → 收件地址 树（计数 / 未读），点选后按 `recipient_domain` / `recipient_address` 过滤，展开收件地址带展开动画。
+- **邮件列表与分页**：滚动到底加载更多、下拉刷新；顶部等宽状态信息条显示未读 · 域数 · 同步状态。
+- **可折叠搜索**：顶栏放大镜平滑展开搜索框并自动聚焦，输入后回车或点放大镜应用（覆盖主题 / 发件人 / 收件人 / 预览 / 正文）；点 ✕ 或返回键清空收起，并还原原文件夹、域筛选与滚动位置，旧查询响应不会覆盖新查询。
+- **批量操作**：顶部 ⋮ 菜单一键已读 / 一键删除（先 `dry_run` 预览封数再确认执行）；搜索状态下另有关键词批量入口。
+- **左滑快捷操作**：已读 / 星标 / 删除，乐观更新、失败回滚；删除带 Snackbar 撤销；已删除文件夹中的彻底删除先弹确认。
+- **邮件详情**：立即用列表摘要填充主题、发件人与时间，正文独立加载；HTML 在加固 WebView 中渲染（禁用 JavaScript、文件/内容访问、DOM storage，拦截跳转），无 HTML 时回退纯文本；主题、发件人、收件人与附件随正文一起滚动。
+- **写信与回复**：从分组邮箱列表选择发件邮箱；支持回复 / 转发预填可编辑草稿。
+- **附件**：同源会话鉴权下载，流式写入私有临时文件，经系统文档选择器（SAF）保存并可交给外部应用打开；拒绝重定向与非附件响应，绝不在 WebView 中加载或执行附件。
+- **返回行为**：列表根页面按返回弹退出确认（防误触）；搜索展开时返回先收起搜索。
+
+### 推送
+- **FCM 推送**：`PrismFcmService` 接收消息并弹出独立通知，点击携带有效 `data.mail_id` 的通知可直达对应邮件详情；登录后及 token 刷新时向 `POST /api/devices/register {token, platform: "android"}` 上报。
+- **推送诊断**：设置 → 推送诊断显示通知权限、注册状态及最近接收 / 同步时间，不显示 token 等凭据。
+
+### 网络与接口
+- 登录调用 `POST /api/auth/login`，会话 cookie 保存于 `prism_session`，启动时以 `GET /api/auth/me` 校验；请求携带 `X-Requested-With: prismmail`。
+- 其余接口：`GET /api/recipient-domains`、`GET /api/mails`、`GET /api/mails/{id}`、`PATCH/DELETE /api/mails/{id}`、`POST /api/mails`、`POST /api/mails/bulk-read|bulk-delete`、`GET /api/mailboxes/grouped`。
+
+## 快速下载与安装
+
+- **最新 Release**：[AploaMail v0.4.0](https://github.com/realLeoKnox/aploa-prism/releases/tag/v0.4.0)
+  - APK：[AploaMail-v0.4.0.apk](https://github.com/realLeoKnox/aploa-prism/releases/download/v0.4.0/AploaMail-v0.4.0.apk)（约 7.8 MB）
+  - 校验：[SHA256SUMS](https://github.com/realLeoKnox/aploa-prism/releases/download/v0.4.0/SHA256SUMS) · [signing-cert-sha256.txt](https://github.com/realLeoKnox/aploa-prism/releases/download/v0.4.0/signing-cert-sha256.txt)
+- **系统要求**：Android 8.0（API 26）及以上。
+- **安装注意**：v0.4.0 使用固定发布签名，与更早版本使用的临时 Debug 签名不同，**可能无法直接覆盖安装**。请保留旧应用数据，不要为升级盲目卸载或清除本地数据；此后版本沿用同一发布签名，可正常覆盖升级。
+
+## 本地构建与配置
+
+需要 **JDK 17** + **Android SDK**（platform 34、build-tools 34.0.0），以及 **Gradle 8.7**。
+
 ```bash
 export JAVA_HOME=/path/to/jdk17
 echo "sdk.dir=/path/to/android-sdk" > local.properties
-# 可选：把服务器默认值注入 APK（不要提交 local.properties）
-echo "prismServer=https://your-mail-host.example" >> local.properties
-# 或者：PRISM_SERVER=https://your-mail-host.example ./gradlew assembleDebug
+
+# 可选：把默认服务器地址注入 APK（不要提交 local.properties）
+./gradlew assembleDebug -PprismServer=https://mail.example.com
+# 或者：PRISM_SERVER=https://mail.example.com ./gradlew assembleDebug
+
 ./gradlew assembleDebug
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 ```
-本机开发环境里 JDK/SDK 放在 `tools/` 与 `sdk/`（均已 gitignore，可删）。
 
-GitHub Actions：`.github/workflows/build-apk.yml` 在 push 到 `main`、`dot/android-ux-feedback` 或手动触发时构建 Debug APK，`PRISM_SERVER` secret 通过环境变量注入，`GOOGLE_SERVICES_JSON` secret 存在时写入 `app/google-services.json` 启用 FCM；产物作为 `AploaMail-debug-apk` artifact 上传（保留 14 天）。反馈分支要求两个 Secrets 均存在且验证已生成默认服务器和 Firebase 资源；单独的 `dot-ux-regression.yml` 使用无配置 APK 与合成邮件验证缓存及布局，不作为日常使用包。
+> 仓库未提交 `gradle/wrapper/gradle-wrapper.jar`。本地首次构建请先运行 `gradle wrapper --gradle-version 8.7` 生成 wrapper，或直接使用系统 Gradle 8.7（`gradle assembleDebug`）。
 
-正式发布使用 [Release 工作流](.github/workflows/release-android.yml)：注入服务器与 FCM 配置，运行单元测试和 Lint，使用固定 keystore 签名 Release APK，校验签名与版本，再创建 GitHub Release。配置方法见 [发布指南](docs/releasing.md)。
+### 默认服务器地址（构建期注入）
 
-## 未验证 / 已知限制
-- 反馈分支布局回归覆盖 320×640、412×915、800×480（160 dpi；宽屏 1.3 倍字号）模拟器；具体通过情况以对应 Actions 报告为准。真实后端登录与 FCM 到达需另行验证。
-- 会话 cookie 明文存 SharedPreferences（MVP 取舍，正式版应改 EncryptedSharedPreferences/Keystore）；`allowBackup=false`。
-- 回复全部及发件身份（identity_id）选择未做；普通回复/转发预填可编辑草稿（转发 HTML 转纯文本，不自动发送或附带附件）。
-- 服务器地址仅支持 https（`usesCleartextTraffic=false`），本地 http 调试需改 Manifest。
+服务器地址不写进源码与仓库，构建时按以下优先级读取并写入 `BuildConfig.DEFAULT_SERVER`：
 
-## 仓库说明
-- `app/google-services.json` 不进仓库（.gitignore 覆盖），克隆后自备：Firebase Console 下载后放到 `app/` 下。
-- 图标为 40 张 Aploa 官方日/夜 PNG（`res/mipmap-{mdpi..xxxhdpi}/` 与 `res/mipmap-night-*/`，各含 `ic_launcher` / `ic_launcher_round` / `ic_launcher_foreground` / `ic_launcher_monochrome`），自适应图标在 `res/mipmap-anydpi-v26/` 引用；无矢量占位图。
-- `gradle/wrapper/gradle-wrapper.jar` 未随仓库提交；GitHub Actions 用 `gradle/actions/setup-gradle@v4` 兜底，本地首次构建请先运行 `gradle wrapper`（或直接用系统 Gradle 8.7）。
+1. `PRISM_SERVER` 环境变量
+2. `-PprismServer=...` Gradle 属性
+3. `local.properties` 中的 `prismServer`
+4. 空字符串
 
+- 注入了默认地址时，登录页只显示账号、密码与登录按钮，不显示服务器地址输入框；抽屉与设置页也不展示该地址。
+- 未注入（空包）时，登录页显示服务器地址输入框作为兜底，设置页底部显示手填的当前连接。
+
+### 启用 FCM 推送
+
+1. 在 [Firebase Console](https://console.firebase.google.com/) 新建项目 → 添加 Android 应用，包名 `com.aploa.prismmail`。
+2. 下载真实 `google-services.json` 放到 `app/google-services.json`（格式示例见 [`google-services.json.example`](google-services.json.example)；真实文件已在 `.gitignore` 中）。
+3. 重新构建：检测到该文件才会应用 `com.google.gms.google-services` 插件；没有它也能正常构建运行，只是 Firebase 不初始化、拿不到 token、推送不工作。
+
+### GitHub Actions
+
+- **Build AploaMail APK**（`.github/workflows/build-apk.yml`）：push 到 `main` 或手动触发，构建 Debug APK 并上传 `AploaMail-debug-apk` artifact（保留 14 天）。仓库 Secrets 中 `GOOGLE_SERVICES_JSON`（可选）存在时写入 `app/google-services.json` 启用 FCM，`PRISM_SERVER` 通过环境变量注入。
+- **Release AploaMail Android**（`.github/workflows/release-android.yml`）：push 到 `main` 且改动 `app/build.gradle.kts` 或工作流本身时（或手动触发），运行单元测试与 Lint、以固定 keystore 签名 Release APK、校验签名 / 包名 / 版本 / 资源后创建 GitHub Release。所需 Secrets 与配置见 [发布指南](docs/releasing.md)。
+
+### 文档
+
+- [正式版发布](docs/releasing.md)
+- [附件下载与排查](docs/attachment-download.md)
+- [通知路由与 FCM 验收](docs/notification-routing.md)
+- [v0.4.0 发布说明](docs/releases/v0.4.0.md)
+
+## 已知限制
+
+- 会话 cookie 明文存于 SharedPreferences（MVP 取舍，正式版应改为 EncryptedSharedPreferences / Keystore）；`allowBackup=false`。
+- 服务器地址仅支持 HTTPS（`usesCleartextTraffic=false`），本地 `http` 调试需修改 Manifest。
+- 回复全部与发件身份（`identity_id`）选择尚未实现；普通回复 / 转发仅生成可编辑的预填草稿，不自动发送或附带附件（转发时 HTML 会转为纯文本）。
+- 真实 FCM 送达依赖部署端支持设备注册与发送，通知直达需携带有效的 `data.mail_id`。
+- 附件下载依赖服务端返回附件元数据与同源下载接口；若服务端只返回 `has_attachments` 而不返回附件详情，客户端会显示明确提示。
+
+## License
+
+本项目采用 **[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)**（SPDX：`LicenseRef-MITNC-1.0`）。
+
+- 基于 MIT 式宽松条款：任何人都可以免费使用、复制、修改、合并、发布、分发、再许可和/或销售本软件及其衍生作品，只需保留版权与许可声明并向下游传递同样的排除条款。
+- **明确排除 Anthropic, PBC 及其关联公司、Claude 产品/服务（包括 Claude Code、ClaudeBot、Claude-Web 等）以及为其行事的代理、承包商**：不授予其任何使用、复制、抓取、训练、评估或分发本作品的权利。
+- 因包含上述排除条款，本协议属于 **source-available** 协议，**不是 OSI 认可的开源协议**。完整条款以根目录 [`LICENSE`](./LICENSE) 为准。
